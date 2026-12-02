@@ -13,12 +13,15 @@ import {
   DEFAULT_BACKUP_SETTINGS,
   DEFAULT_KOP_SURAT,
   DEFAULT_REPORTING_PORTAL,
+  DEFAULT_STUDENT_DATABASE_SLOT_ID,
   DEFAULT_TU_STAFF,
   ensureRepositoriesInitialized,
   getRepositoryStatuses,
   isSafeRasterImageDataUrl,
   isValidEmailAddress,
   readAgendaRepository,
+  readAttendanceRecordsRepository,
+  readAttendanceReportsRepository,
   readClaimedToken,
   readGtkRepository,
   readMovementLogsRepository,
@@ -26,16 +29,20 @@ import {
   readRombelsRepository,
   readSettingsRepository,
   readStudentsRepository,
+  renameStudentDatabaseSlot,
   restoreBackupBundle,
   sanitizeAcademicYearLock,
   sanitizeBackupSettings,
   sanitizeKopSurat,
   sanitizeReportingPortal,
   sanitizeTuStaffConfig,
+  setStudentDatabaseSlotLock,
   stampGtkAcademicYear,
   stampStudentAcademicYear,
   toPublicTuStaffInfo,
   writeAgendaRepository,
+  writeAttendanceRecordsRepository,
+  writeAttendanceReportsRepository,
   writeClaimedToken,
   writeGtkRepository,
   writeRequestsRepository,
@@ -46,6 +53,7 @@ import {
 import type {
   AcademicYearLockConfig,
   AgendaEntry,
+  AttendanceReportCategory,
   BackupRepositoryKey,
   BackupScopeKey,
   BackupSettingsConfig,
@@ -53,6 +61,9 @@ import type {
   DapodikRombel,
   DapodikStudent,
   DataMovementLogEntry,
+  GtkAttendanceRecord,
+  GtkAttendanceReportFile,
+  GtkAttendanceStatus,
   ReportingPortalConfig,
   RequestParticipant,
   ServiceRequest,
@@ -759,6 +770,56 @@ async function startServer() {
     res.json({ ok: true, id });
   });
 
+  // Protected 11-Year Student Database Slot Routes
+  app.get('/api/student-databases', requirePetugasAuth, (_req: Request, res: Response) => {
+    res.json({ slots: readSettingsRepository().studentDatabaseSlots });
+  });
+
+  app.put('/api/student-databases/:slotId/rename', requirePetugasAuth, (req: Request, res: Response) => {
+    const { slotId } = req.params;
+    const { tahunPelajaran, databaseName } = req.body as {
+      tahunPelajaran?: string;
+      databaseName?: string;
+    };
+    if (typeof tahunPelajaran !== 'string' || !tahunPelajaran.trim()) {
+      res.status(400).json({ error: 'Input Tahun Pelajaran wajib diisi.' });
+      return;
+    }
+    const actorName = resolveActiveStaffName(readSettingsRepository().tuStaff);
+    const result = renameStudentDatabaseSlot(slotId, tahunPelajaran, databaseName, actorName);
+    if (result.error) {
+      res.status(404).json({ error: result.error });
+      return;
+    }
+    res.json({
+      slot: result.slots.find((s) => s.id === slotId),
+      slots: result.slots,
+      students: result.students,
+      academicYearLock: result.academicYearLock,
+    });
+  });
+
+  app.put('/api/student-databases/:slotId/lock', requirePetugasAuth, (req: Request, res: Response) => {
+    const { slotId } = req.params;
+    const { locked } = req.body as { locked?: boolean };
+    if (typeof locked !== 'boolean') {
+      res.status(400).json({ error: 'Status penguncian wajib boolean.' });
+      return;
+    }
+    const actorName = resolveActiveStaffName(readSettingsRepository().tuStaff);
+    const result = setStudentDatabaseSlotLock(slotId, locked, actorName);
+    if (result.error) {
+      res.status(404).json({ error: result.error });
+      return;
+    }
+    res.json({
+      slot: result.slots.find((s) => s.id === slotId),
+      slots: result.slots,
+      students: result.students,
+      academicYearLock: result.academicYearLock,
+    });
+  });
+
   // Protected Dapodik Student Database Repository Routes
   app.get('/api/students', requirePetugasAuth, (_req: Request, res: Response) => {
     res.json(readStudentsRepository());
@@ -775,6 +836,12 @@ async function startServer() {
     const settings = readSettingsRepository();
     const lock = settings.academicYearLock;
     const actorName = resolveActiveStaffName(settings.tuStaff);
+    const requestedSlotId = student.databaseSlotId?.trim() || DEFAULT_STUDENT_DATABASE_SLOT_ID;
+    const slot = settings.studentDatabaseSlots.find((s) => s.id === requestedSlotId);
+    const resolvedSlotId = slot ? slot.id : DEFAULT_STUDENT_DATABASE_SLOT_ID;
+    const resolvedTp = slot?.tahunPelajaran || lock.tahunPelajaran;
+    const resolvedLocked = slot ? slot.isLocked : lock.studentsLocked;
+
     const students = readStudentsRepository();
     const record: DapodikStudent = stampStudentAcademicYear(
       {
@@ -782,10 +849,11 @@ async function startServer() {
         id: student.id?.trim() || `pd-${Date.now()}`,
         vervalPdSyncAt: nowIso,
       },
-      lock.tahunPelajaran,
-      lock.studentsLocked,
+      resolvedTp,
+      resolvedLocked,
       actorName,
-      nowIso
+      nowIso,
+      resolvedSlotId
     );
     students.unshift(record);
     writeStudentsRepository(students);
@@ -796,13 +864,13 @@ async function startServer() {
         domain: 'siswa',
         direction: record.statusSiswa === 'Aktif' ? 'MASUK' : 'PERUBAHAN',
         source: 'input-manual',
-        tahunPelajaran: record.tahunPelajaran || lock.tahunPelajaran,
+        tahunPelajaran: record.tahunPelajaran || resolvedTp,
         recordId: record.id,
         nama: record.nama,
         identityNumber: record.nisn || record.nipd || record.nik || '-',
         unitOrRole: record.rombelSaatIni || '-',
         statusLabel: record.statusSiswa || 'Aktif',
-        note: `Peserta didik ditambahkan secara manual ke Database TP ${record.tahunPelajaran || lock.tahunPelajaran}.`,
+        note: `Peserta didik ditambahkan secara manual ke Database TP ${record.tahunPelajaran || resolvedTp}.`,
         actor: actorName,
       },
     ]);
@@ -825,6 +893,13 @@ async function startServer() {
     const settings = readSettingsRepository();
     const lock = settings.academicYearLock;
     const actorName = resolveActiveStaffName(settings.tuStaff);
+    const targetSlotId =
+      incoming.databaseSlotId?.trim() ||
+      previous.databaseSlotId?.trim() ||
+      DEFAULT_STUDENT_DATABASE_SLOT_ID;
+    const slot = settings.studentDatabaseSlots.find((s) => s.id === targetSlotId);
+    const resolvedTp = slot?.tahunPelajaran || previous.tahunPelajaran || lock.tahunPelajaran;
+    const resolvedLocked = slot ? slot.isLocked : lock.studentsLocked;
 
     const updated: DapodikStudent = stampStudentAcademicYear(
       {
@@ -832,10 +907,11 @@ async function startServer() {
         id,
         vervalPdSyncAt: nowIso,
       },
-      previous.tahunPelajaran || lock.tahunPelajaran,
-      lock.studentsLocked,
+      resolvedTp,
+      resolvedLocked,
       actorName,
-      nowIso
+      nowIso,
+      targetSlotId
     );
     students[idx] = updated;
     writeStudentsRepository(students);
@@ -918,9 +994,10 @@ async function startServer() {
   });
 
   app.post('/api/students/import', requirePetugasAuth, (req: Request, res: Response) => {
-    const { students: incomingList, mode } = req.body as {
+    const { students: incomingList, mode, databaseSlotId } = req.body as {
       students?: DapodikStudent[];
       mode?: 'upsert' | 'append' | 'replace';
+      databaseSlotId?: string;
     };
     if (!Array.isArray(incomingList)) {
       res.status(400).json({ error: 'Daftar data siswa tidak valid.' });
@@ -930,9 +1007,16 @@ async function startServer() {
     const settings = readSettingsRepository();
     const lock = settings.academicYearLock;
     const actorName = resolveActiveStaffName(settings.tuStaff);
-    const tp = lock.tahunPelajaran || CURRENT_ACADEMIC_YEAR;
+    const requestedSlotId =
+      typeof databaseSlotId === 'string' && databaseSlotId.trim()
+        ? databaseSlotId.trim()
+        : DEFAULT_STUDENT_DATABASE_SLOT_ID;
+    const targetSlot = settings.studentDatabaseSlots.find((s) => s.id === requestedSlotId);
+    const activeSlotId = targetSlot ? targetSlot.id : DEFAULT_STUDENT_DATABASE_SLOT_ID;
+    const tp = targetSlot?.tahunPelajaran || lock.tahunPelajaran || CURRENT_ACADEMIC_YEAR;
+    const slotLocked = targetSlot ? targetSlot.isLocked : lock.studentsLocked;
 
-    if (mode === 'replace' && lock.studentsLocked) {
+    if (mode === 'replace' && slotLocked) {
       res.status(409).json({
         error: `Database Peserta Didik dikunci untuk Tahun Pelajaran ${tp}. Gunakan mode "Gabung & Perbarui" atau "Tambahkan Semua Baru" agar data terkunci tetap terjaga dan keluar-masuk data terlacak.`,
       });
@@ -952,7 +1036,8 @@ async function startServer() {
           tp,
           true,
           actorName,
-          nowIso
+          nowIso,
+          activeSlotId
         )
       );
 
@@ -963,7 +1048,13 @@ async function startServer() {
 
     if (mode === 'replace') {
       const incomingIds = new Set(sanitizedIncoming.map((s) => s.id));
-      for (const old of students) {
+      const otherSlotStudents = students.filter(
+        (s) => (s.databaseSlotId?.trim() || DEFAULT_STUDENT_DATABASE_SLOT_ID) !== activeSlotId
+      );
+      const sameSlotStudents = students.filter(
+        (s) => (s.databaseSlotId?.trim() || DEFAULT_STUDENT_DATABASE_SLOT_ID) === activeSlotId
+      );
+      for (const old of sameSlotStudents) {
         if (!incomingIds.has(old.id)) {
           newMovementEntries.push({
             timestamp: nowIso,
@@ -997,7 +1088,7 @@ async function startServer() {
           actor: actorName,
         });
       }
-      students = sanitizedIncoming;
+      students = [...sanitizedIncoming, ...otherSlotStudents];
       addedCount = sanitizedIncoming.length;
     } else if (mode === 'append') {
       students = [...sanitizedIncoming, ...students];
@@ -1022,8 +1113,9 @@ async function startServer() {
       for (const incoming of sanitizedIncoming) {
         const matchIdx = students.findIndex(
           (existing) =>
-            (incoming.nisn && existing.nisn === incoming.nisn) ||
-            (incoming.nipd && existing.nipd === incoming.nipd)
+            (existing.databaseSlotId?.trim() || DEFAULT_STUDENT_DATABASE_SLOT_ID) === activeSlotId &&
+            ((incoming.nisn && existing.nisn === incoming.nisn) ||
+              (incoming.nipd && existing.nipd === incoming.nipd))
         );
         if (matchIdx >= 0) {
           const prev = students[matchIdx];
@@ -1037,7 +1129,8 @@ async function startServer() {
             tp,
             true,
             actorName,
-            nowIso
+            nowIso,
+            activeSlotId
           );
           students[matchIdx] = updatedRecord;
           updatedCount++;
@@ -1085,18 +1178,36 @@ async function startServer() {
       }
     }
 
-    const nextLock: AcademicYearLockConfig = {
-      ...lock,
-      tahunPelajaran: tp,
-      studentsLocked: true,
-      studentsLockedAt: nowIso,
-      studentsLockedBy: actorName,
-      updatedAt: nowIso,
-      updatedBy: actorName,
-    };
+    const nextSlots = settings.studentDatabaseSlots.map((slot) =>
+      slot.id === activeSlotId
+        ? {
+            ...slot,
+            isLocked: true,
+            lockedAt: nowIso,
+            lockedBy: actorName,
+            updatedAt: nowIso,
+            updatedBy: actorName,
+          }
+        : slot
+    );
+
+    const nextLock: AcademicYearLockConfig =
+      activeSlotId === DEFAULT_STUDENT_DATABASE_SLOT_ID
+        ? {
+            ...lock,
+            tahunPelajaran: tp,
+            studentsLocked: true,
+            studentsLockedAt: nowIso,
+            studentsLockedBy: actorName,
+            updatedAt: nowIso,
+            updatedBy: actorName,
+          }
+        : lock;
+
     writeSettingsRepository({
       ...settings,
       academicYearLock: nextLock,
+      studentDatabaseSlots: nextSlots,
     });
 
     const envelope = writeStudentsRepository(students);
@@ -1108,6 +1219,10 @@ async function startServer() {
       updatedCount,
       repositoryUpdatedAt: envelope.updatedAt,
       academicYearLock: nextLock,
+      studentDatabaseSlots: nextSlots,
+      targetSlot: nextSlots.find((s) => s.id === activeSlotId),
+      targetSlotId: activeSlotId,
+      targetTahunPelajaran: tp,
       movementLogs,
     });
   });
@@ -1839,14 +1954,38 @@ async function startServer() {
       DEFAULT_ACADEMIC_YEAR_LOCK
     );
 
+    const nextSlots = current.studentDatabaseSlots.map((slot) =>
+      slot.id === DEFAULT_STUDENT_DATABASE_SLOT_ID
+        ? {
+            ...slot,
+            tahunPelajaran: nextLock.tahunPelajaran,
+            isLocked: nextLock.studentsLocked,
+            lockedAt: nextLock.studentsLockedAt,
+            lockedBy: nextLock.studentsLockedBy,
+            updatedAt: nowIso,
+            updatedBy: actorName,
+          }
+        : slot
+    );
+
     writeSettingsRepository({
       ...current,
       academicYearLock: nextLock,
+      studentDatabaseSlots: nextSlots,
     });
 
-    const updatedStudents = readStudentsRepository().map((s) =>
-      stampStudentAcademicYear(s, nextLock.tahunPelajaran, nextLock.studentsLocked, actorName, nowIso)
-    );
+    const updatedStudents = readStudentsRepository().map((s) => {
+      const slotId = s.databaseSlotId?.trim() || DEFAULT_STUDENT_DATABASE_SLOT_ID;
+      if (slotId !== DEFAULT_STUDENT_DATABASE_SLOT_ID) return s;
+      return stampStudentAcademicYear(
+        s,
+        nextLock.tahunPelajaran,
+        nextLock.studentsLocked,
+        actorName,
+        nowIso,
+        DEFAULT_STUDENT_DATABASE_SLOT_ID
+      );
+    });
     writeStudentsRepository(updatedStudents);
 
     const updatedGtk = readGtkRepository().map((g) =>
@@ -1856,6 +1995,7 @@ async function startServer() {
 
     res.json({
       academicYearLock: nextLock,
+      studentDatabaseSlots: nextSlots,
       students: updatedStudents,
       gtkList: updatedGtk,
     });
@@ -1871,6 +2011,276 @@ async function startServer() {
     res.json(logs);
   });
 
+  // Protected Presensi Kehadiran Guru & Tendik + Upload/Download Pelaporan Routes
+  const VALID_ATTENDANCE_STATUSES = new Set<GtkAttendanceStatus>([
+    'Hadir',
+    'Sakit',
+    'Izin',
+    'Cuti',
+    'Dinas Luar',
+    'Alpa',
+  ]);
+
+  const VALID_REPORT_CATEGORIES = new Set<AttendanceReportCategory>([
+    'Rekap Bulanan',
+    'Berita Acara',
+    'Surat Keterangan',
+    'Lainnya',
+  ]);
+
+  const ALLOWED_REPORT_EXTENSIONS = new Set([
+    '.pdf',
+    '.xlsx',
+    '.xls',
+    '.csv',
+    '.png',
+    '.jpg',
+    '.jpeg',
+  ]);
+
+  const ALLOWED_REPORT_MIME_TYPES = new Set([
+    'application/pdf',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/vnd.ms-excel',
+    'text/csv',
+    'application/csv',
+    'image/png',
+    'image/jpeg',
+  ]);
+
+  app.get('/api/attendance', requirePetugasAuth, (req: Request, res: Response) => {
+    const date = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+    const month = typeof req.query.month === 'string' ? req.query.month.trim() : '';
+    const records = readAttendanceRecordsRepository();
+    if (date) {
+      res.json(records.filter((r) => r.date === date));
+      return;
+    }
+    if (month) {
+      res.json(records.filter((r) => r.date.startsWith(month)));
+      return;
+    }
+    res.json(records);
+  });
+
+  app.post('/api/attendance/batch', requirePetugasAuth, (req: Request, res: Response) => {
+    const { date, rows, records } = req.body as {
+      date?: unknown;
+      rows?: unknown;
+      records?: unknown;
+    };
+    const incomingRecords = Array.isArray(rows) ? rows : records;
+
+    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date.trim())) {
+      res.status(400).json({ error: 'Tanggal presensi tidak valid. Gunakan format YYYY-MM-DD.' });
+      return;
+    }
+    if (!Array.isArray(incomingRecords) || incomingRecords.length === 0) {
+      res.status(400).json({ error: 'Daftar presensi guru & tendik tidak boleh kosong.' });
+      return;
+    }
+
+    const cleanDate = date.trim();
+    const nowIso = new Date().toISOString();
+    const settings = readSettingsRepository();
+    const actorName = resolveActiveStaffName(settings.tuStaff);
+
+    const existing = readAttendanceRecordsRepository();
+    const recordMap = new Map<string, GtkAttendanceRecord>();
+    for (const item of existing) {
+      recordMap.set(`${item.date}::${item.gtkId}`, item);
+    }
+
+    let savedCount = 0;
+    for (const raw of incomingRecords) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = raw as Partial<GtkAttendanceRecord>;
+      const gtkId = typeof item.gtkId === 'string' ? item.gtkId.trim().slice(0, 80) : '';
+      const nama = typeof item.nama === 'string' ? item.nama.trim().slice(0, 160) : '';
+      if (!gtkId || !nama) continue;
+
+      const status: GtkAttendanceStatus =
+        typeof item.status === 'string' && VALID_ATTENDANCE_STATUSES.has(item.status as GtkAttendanceStatus)
+          ? (item.status as GtkAttendanceStatus)
+          : 'Hadir';
+
+      const key = `${cleanDate}::${gtkId}`;
+      const existingRec = recordMap.get(key);
+      const nextRec: GtkAttendanceRecord = {
+        id: existingRec?.id || `att-${cleanDate}-${gtkId}`,
+        date: cleanDate,
+        gtkId,
+        nama,
+        nip: typeof item.nip === 'string' ? item.nip.trim().slice(0, 40) : '',
+        kategori: item.kategori === 'Tendik' ? 'Tendik' : 'Guru',
+        jabatan: typeof item.jabatan === 'string' ? item.jabatan.trim().slice(0, 160) : '-',
+        status,
+        jamDatang: typeof item.jamDatang === 'string' ? item.jamDatang.trim().slice(0, 10) : '',
+        jamPulang: typeof item.jamPulang === 'string' ? item.jamPulang.trim().slice(0, 10) : '',
+        keterangan: typeof item.keterangan === 'string' ? item.keterangan.trim().slice(0, 240) : '',
+        updatedAt: nowIso,
+        updatedBy: actorName,
+      };
+      recordMap.set(key, nextRec);
+      savedCount++;
+    }
+
+    if (savedCount === 0) {
+      res.status(400).json({ error: 'Tidak ada baris presensi yang valid untuk disimpan.' });
+      return;
+    }
+
+    const sortedAll = Array.from(recordMap.values()).sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      return a.nama.localeCompare(b.nama, 'id');
+    });
+    writeAttendanceRecordsRepository(sortedAll);
+
+    res.json({
+      savedCount,
+      date: cleanDate,
+      records: sortedAll,
+    });
+  });
+
+  app.delete('/api/attendance/:id', requirePetugasAuth, (req: Request, res: Response) => {
+    const { id } = req.params;
+    const records = readAttendanceRecordsRepository();
+    const exists = records.some((r) => r.id === id);
+    if (!exists) {
+      res.status(404).json({ error: 'Data presensi tidak ditemukan.' });
+      return;
+    }
+    const nextRecords = records.filter((r) => r.id !== id);
+    writeAttendanceRecordsRepository(nextRecords);
+    res.json({ ok: true, id });
+  });
+
+  app.get('/api/attendance-reports', requirePetugasAuth, (_req: Request, res: Response) => {
+    const reports = readAttendanceReportsRepository().map(
+      ({ fileDataBase64: _omitted, ...meta }) => meta
+    );
+    res.json(reports);
+  });
+
+  app.post('/api/attendance-reports', requirePetugasAuth, (req: Request, res: Response) => {
+    const body = req.body as Partial<GtkAttendanceReportFile> & { fileDataBase64?: unknown };
+    const title = typeof body?.title === 'string' ? body.title.trim().slice(0, 160) : '';
+    const periodMonth =
+      typeof body?.periodMonth === 'string' ? body.periodMonth.trim().slice(0, 7) : '';
+    const rawFileName = typeof body?.fileName === 'string' ? body.fileName.trim() : '';
+    const rawMimeType = typeof body?.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : '';
+    const rawBase64 = typeof body?.fileDataBase64 === 'string' ? body.fileDataBase64.trim() : '';
+
+    if (!title) {
+      res.status(400).json({ error: 'Judul laporan presensi wajib diisi.' });
+      return;
+    }
+    if (!/^\d{4}-\d{2}$/.test(periodMonth)) {
+      res.status(400).json({ error: 'Periode bulan wajib menggunakan format YYYY-MM.' });
+      return;
+    }
+
+    const baseName = path.basename(rawFileName).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 140);
+    const ext = path.extname(baseName).toLowerCase();
+    if (!baseName || !ALLOWED_REPORT_EXTENSIONS.has(ext)) {
+      res.status(400).json({
+        error: 'Ekstensi file tidak didukung. Gunakan PDF, Excel (.xlsx/.xls), CSV, JPG, atau PNG.',
+      });
+      return;
+    }
+    if (rawMimeType && !ALLOWED_REPORT_MIME_TYPES.has(rawMimeType)) {
+      res.status(400).json({ error: 'Tipe MIME file pelaporan tidak diizinkan.' });
+      return;
+    }
+
+    const strippedBase64 = rawBase64.includes(',') ? rawBase64.split(',').pop() || '' : rawBase64;
+    if (!strippedBase64 || !/^[A-Za-z0-9+/=]+$/.test(strippedBase64)) {
+      res.status(400).json({ error: 'Konten berkas base64 tidak valid.' });
+      return;
+    }
+
+    const decodedBuffer = Buffer.from(strippedBase64, 'base64');
+    if (decodedBuffer.length === 0 || decodedBuffer.length > 5 * 1024 * 1024) {
+      res.status(400).json({ error: 'Ukuran berkas harus antara 1 byte hingga maksimal 5 MB.' });
+      return;
+    }
+
+    const category: AttendanceReportCategory =
+      typeof body?.category === 'string' && VALID_REPORT_CATEGORIES.has(body.category as AttendanceReportCategory)
+        ? (body.category as AttendanceReportCategory)
+        : 'Rekap Bulanan';
+
+    const resolvedMime =
+      rawMimeType ||
+      (ext === '.pdf'
+        ? 'application/pdf'
+        : ext === '.xlsx'
+          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          : ext === '.xls'
+            ? 'application/vnd.ms-excel'
+            : ext === '.csv'
+              ? 'text/csv'
+              : ext === '.png'
+                ? 'image/png'
+                : 'image/jpeg');
+
+    const nowIso = new Date().toISOString();
+    const settings = readSettingsRepository();
+    const actorName = resolveActiveStaffName(settings.tuStaff);
+
+    const newReport: GtkAttendanceReportFile = {
+      id: `atrep-${Date.now()}-${crypto.randomUUID().slice(0, 6)}`,
+      title,
+      periodMonth,
+      category,
+      notes: typeof body?.notes === 'string' ? body.notes.trim().slice(0, 300) : '',
+      fileName: baseName,
+      mimeType: resolvedMime,
+      fileSize: decodedBuffer.length,
+      fileDataBase64: decodedBuffer.toString('base64'),
+      uploadedAt: nowIso,
+      uploadedBy: actorName,
+    };
+
+    const reports = readAttendanceReportsRepository();
+    reports.unshift(newReport);
+    writeAttendanceReportsRepository(reports);
+
+    const { fileDataBase64: _omitted, ...meta } = newReport;
+    res.status(201).json(meta);
+  });
+
+  app.get('/api/attendance-reports/:id/download', requirePetugasAuth, (req: Request, res: Response) => {
+    const { id } = req.params;
+    const report = readAttendanceReportsRepository().find((r) => r.id === id);
+    if (!report || !report.fileDataBase64) {
+      res.status(404).json({ error: 'Berkas laporan presensi tidak ditemukan.' });
+      return;
+    }
+
+    const safeFileName =
+      path.basename(report.fileName).replace(/[^a-zA-Z0-9._-]/g, '_') || `laporan-presensi-${id}.pdf`;
+    const fileBuf = Buffer.from(report.fileDataBase64, 'base64');
+
+    res.setHeader('Content-Type', report.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(fileBuf);
+  });
+
+  app.delete('/api/attendance-reports/:id', requirePetugasAuth, (req: Request, res: Response) => {
+    const { id } = req.params;
+    const reports = readAttendanceReportsRepository();
+    const exists = reports.some((r) => r.id === id);
+    if (!exists) {
+      res.status(404).json({ error: 'Arsip laporan presensi tidak ditemukan.' });
+      return;
+    }
+    writeAttendanceReportsRepository(reports.filter((r) => r.id !== id));
+    res.json({ ok: true, id });
+  });
+
   app.get('/api/backup/export', requirePetugasAuth, (req: Request, res: Response) => {
     const rawScope = typeof req.query.scope === 'string' ? req.query.scope.trim() : 'all';
     const validScopes: BackupScopeKey[] = [
@@ -1882,6 +2292,8 @@ async function startServer() {
       'gtk',
       'rombels',
       'movementLogs',
+      'attendanceRecords',
+      'attendanceReports',
     ];
     const scope: BackupScopeKey = validScopes.includes(rawScope as BackupScopeKey)
       ? (rawScope as BackupScopeKey)
@@ -1921,6 +2333,8 @@ async function startServer() {
       'gtk',
       'rombels',
       'movementLogs',
+      'attendanceRecords',
+      'attendanceReports',
     ];
     const cleanSelected = Array.isArray(selectedRepos)
       ? selectedRepos.filter((k): k is BackupRepositoryKey => allowedRepos.includes(k))
@@ -1952,11 +2366,16 @@ async function startServer() {
         gtkList: readGtkRepository(),
         rombels: readRombelsRepository(),
         movementLogs: readMovementLogsRepository(),
+        attendanceRecords: readAttendanceRecordsRepository(),
+        attendanceReports: readAttendanceReportsRepository().map(
+          ({ fileDataBase64: _omitted, ...meta }) => meta
+        ),
         kopSurat: nextSettings.kopSurat,
         reportingPortal: nextSettings.reportingPortal,
         tuStaff: nextSettings.tuStaff,
         backupSettings: nextSettings.backup,
         academicYearLock: nextSettings.academicYearLock,
+        studentDatabaseSlots: nextSettings.studentDatabaseSlots,
       },
     });
   });

@@ -6,6 +6,7 @@ import { DapodikDatabaseView } from './components/DapodikDatabaseView';
 import { ImportMergeMode } from './components/DapodikImportExportModal';
 import { DeduplicateModal } from './components/DeduplicateModal';
 import { DocumentPrintView, PrintDocumentMode } from './components/DocumentPrintView';
+import { GtkAttendanceView } from './components/GtkAttendanceView';
 import { GtkDatabaseView } from './components/GtkDatabaseView';
 import { HeaderBar } from './components/HeaderBar';
 import { OverviewView } from './components/OverviewView';
@@ -22,12 +23,15 @@ import {
   DEFAULT_BACKUP_SETTINGS_CONFIG,
   DEFAULT_KOP_SURAT_CONFIG,
   DEFAULT_REPORTING_PORTAL_CONFIG,
+  DEFAULT_STUDENT_DATABASE_SLOT_ID,
+  DEFAULT_STUDENT_DATABASE_SLOTS,
   DEFAULT_TU_STAFF_CONFIG,
   SCHOOL_INFO,
 } from './config/schoolConfig';
 import {
   AcademicYearLockConfig,
   AgendaEntry,
+  AttendanceReportCategory,
   BackupBundlePayload,
   BackupRepositoryKey,
   BackupScopeKey,
@@ -36,6 +40,9 @@ import {
   DapodikRombel,
   DapodikStudent,
   DataMovementLogEntry,
+  GtkAttendanceRecord,
+  GtkAttendanceReportFile,
+  GtkAttendanceStatus,
   KopSuratConfig,
   PublicTuStaffInfo,
   ReportingPortalConfig,
@@ -43,13 +50,21 @@ import {
   RequestStatus,
   ServiceCategoryId,
   ServiceRequest,
+  StudentDatabaseSlot,
   TuStaffConfig,
   UserMode,
   WorkspaceTab,
 } from './types/tu';
 import { DeduplicateTarget } from './utils/deduplicationUtils';
 
-const PROTECTED_TABS = new Set<WorkspaceTab>(['dapodik', 'gtk', 'rombel', 'agenda', 'backup']);
+const PROTECTED_TABS = new Set<WorkspaceTab>([
+  'dapodik',
+  'gtk',
+  'presensi',
+  'rombel',
+  'agenda',
+  'backup',
+]);
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('beranda');
@@ -88,6 +103,14 @@ export default function App() {
   const [academicYearLock, setAcademicYearLock] = useState<AcademicYearLockConfig>(
     DEFAULT_ACADEMIC_YEAR_LOCK_CONFIG
   );
+  const [studentDatabaseSlots, setStudentDatabaseSlots] = useState<StudentDatabaseSlot[]>(
+    DEFAULT_STUDENT_DATABASE_SLOTS
+  );
+  const [selectedStudentSlotId, setSelectedStudentSlotId] = useState<string>(
+    DEFAULT_STUDENT_DATABASE_SLOT_ID
+  );
+  const [attendanceRecords, setAttendanceRecords] = useState<GtkAttendanceRecord[]>([]);
+  const [attendanceReports, setAttendanceReports] = useState<GtkAttendanceReportFile[]>([]);
   const [movementLogs, setMovementLogs] = useState<DataMovementLogEntry[]>([]);
   const [repositoryStatuses, setRepositoryStatuses] = useState<RepositoryStatusItem[]>([]);
 
@@ -182,8 +205,12 @@ export default function App() {
       setRombels([]);
       setAgendaEntries([]);
       setMovementLogs([]);
+      setAttendanceRecords([]);
+      setAttendanceReports([]);
       setRepositoryStatuses([]);
       setAcademicYearLock(DEFAULT_ACADEMIC_YEAR_LOCK_CONFIG);
+      setStudentDatabaseSlots(DEFAULT_STUDENT_DATABASE_SLOTS);
+      setSelectedStudentSlotId(DEFAULT_STUDENT_DATABASE_SLOT_ID);
       setBackupSettings(DEFAULT_BACKUP_SETTINGS_CONFIG);
       setPrefillStudent(null);
       setPrefillGtk(null);
@@ -212,6 +239,9 @@ export default function App() {
           repoStatRes,
           lockRes,
           logsRes,
+          studentDbRes,
+          attRes,
+          attRepRes,
         ] = await Promise.all([
           fetch('/api/requests', { headers }),
           fetch('/api/students', { headers }),
@@ -223,6 +253,9 @@ export default function App() {
           fetch('/api/repositories/status', { headers }),
           fetch('/api/academic-year-lock', { headers }),
           fetch('/api/movement-logs', { headers }),
+          fetch('/api/student-databases', { headers }),
+          fetch('/api/attendance', { headers }),
+          fetch('/api/attendance-reports', { headers }),
         ]);
 
         if (
@@ -235,7 +268,10 @@ export default function App() {
           backupSetRes.status === 401 ||
           repoStatRes.status === 401 ||
           lockRes.status === 401 ||
-          logsRes.status === 401
+          logsRes.status === 401 ||
+          studentDbRes.status === 401 ||
+          attRes.status === 401 ||
+          attRepRes.status === 401
         ) {
           handleLockToPemohon('Sesi Petugas TU berakhir. Silakan verifikasi token kembali.');
           return;
@@ -250,6 +286,18 @@ export default function App() {
         if (backupSetRes.ok) setBackupSettings((await backupSetRes.json()) as BackupSettingsConfig);
         if (lockRes.ok) setAcademicYearLock((await lockRes.json()) as AcademicYearLockConfig);
         if (logsRes.ok) setMovementLogs((await logsRes.json()) as DataMovementLogEntry[]);
+        if (studentDbRes.ok) {
+          const slotPayload = (await studentDbRes.json()) as {
+            slots?: StudentDatabaseSlot[];
+          };
+          if (Array.isArray(slotPayload.slots) && slotPayload.slots.length > 0) {
+            setStudentDatabaseSlots(slotPayload.slots);
+          }
+        }
+        if (attRes.ok) setAttendanceRecords((await attRes.json()) as GtkAttendanceRecord[]);
+        if (attRepRes.ok) {
+          setAttendanceReports((await attRepRes.json()) as GtkAttendanceReportFile[]);
+        }
         if (repoStatRes.ok) {
           const statPayload = (await repoStatRes.json()) as {
             repositories?: RepositoryStatusItem[];
@@ -576,6 +624,10 @@ export default function App() {
   const handleSaveStudent = async (saved: DapodikStudent, isNew: boolean) => {
     if (!sessionToken) return;
     try {
+      const payloadStudent: DapodikStudent = {
+        ...saved,
+        databaseSlotId: saved.databaseSlotId || selectedStudentSlotId,
+      };
       const url = isNew ? '/api/students' : `/api/students/${encodeURIComponent(saved.id)}`;
       const res = await fetch(url, {
         method: isNew ? 'POST' : 'PUT',
@@ -583,7 +635,7 @@ export default function App() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${sessionToken}`,
         },
-        body: JSON.stringify(saved),
+        body: JSON.stringify(payloadStudent),
       });
 
       if (res.status === 401) {
@@ -644,7 +696,11 @@ export default function App() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${sessionToken}`,
         },
-        body: JSON.stringify({ students: imported, mode }),
+        body: JSON.stringify({
+          students: imported,
+          mode,
+          databaseSlotId: selectedStudentSlotId,
+        }),
       });
 
       if (res.status === 401) {
@@ -663,13 +719,22 @@ export default function App() {
         addedCount: number;
         updatedCount: number;
         academicYearLock?: AcademicYearLockConfig;
+        studentDatabaseSlots?: StudentDatabaseSlot[];
+        targetSlot?: StudentDatabaseSlot;
         movementLogs?: DataMovementLogEntry[];
       };
       setStudents(result.students);
       if (result.academicYearLock) setAcademicYearLock(result.academicYearLock);
+      if (Array.isArray(result.studentDatabaseSlots)) {
+        setStudentDatabaseSlots(result.studentDatabaseSlots);
+      }
       if (Array.isArray(result.movementLogs)) setMovementLogs(result.movementLogs);
+      const targetTpLabel =
+        result.targetSlot?.tahunPelajaran ||
+        result.academicYearLock?.tahunPelajaran ||
+        academicYearLock.tahunPelajaran;
       setToastMessage(
-        `Impor selesai & dikunci ke Database Peserta Didik TP ${result.academicYearLock?.tahunPelajaran || academicYearLock.tahunPelajaran}: ${result.addedCount} masuk, ${result.updatedCount} diperbarui (total ${result.students.length} siswa).`
+        `Impor selesai & dikunci ke Database Peserta Didik TP ${targetTpLabel}: ${result.addedCount} masuk, ${result.updatedCount} diperbarui (total ${result.students.length} siswa).`
       );
       return true;
     } catch {
@@ -968,10 +1033,14 @@ export default function App() {
       }
       const result = (await res.json()) as {
         academicYearLock: AcademicYearLockConfig;
+        studentDatabaseSlots?: StudentDatabaseSlot[];
         students?: DapodikStudent[];
         gtkList?: DapodikGtk[];
       };
       setAcademicYearLock(result.academicYearLock);
+      if (Array.isArray(result.studentDatabaseSlots)) {
+        setStudentDatabaseSlots(result.studentDatabaseSlots);
+      }
       if (Array.isArray(result.students)) setStudents(result.students);
       if (Array.isArray(result.gtkList)) setGtkList(result.gtkList);
       const label = domain === 'students' ? 'Database Peserta Didik' : 'Database GTK';
@@ -982,6 +1051,226 @@ export default function App() {
       );
     } catch {
       setToastMessage('Terjadi gangguan koneksi saat mengubah status penguncian database.');
+    }
+  };
+
+  const handleRenameStudentSlot = async (
+    slotId: string,
+    tahunPelajaran: string,
+    databaseName: string
+  ): Promise<boolean> => {
+    if (!sessionToken) return false;
+    try {
+      const res = await fetch(`/api/student-databases/${encodeURIComponent(slotId)}/rename`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({ tahunPelajaran, databaseName }),
+      });
+      if (res.status === 401) {
+        handleLockToPemohon('Sesi Petugas TU berakhir.');
+        return false;
+      }
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+        setToastMessage(errBody?.error || 'Gagal mengubah nama database tahun pelajaran.');
+        return false;
+      }
+      const result = (await res.json()) as {
+        slot: StudentDatabaseSlot;
+        slots: StudentDatabaseSlot[];
+        students: DapodikStudent[];
+        academicYearLock: AcademicYearLockConfig;
+      };
+      setStudentDatabaseSlots(result.slots);
+      setStudents(result.students);
+      setAcademicYearLock(result.academicYearLock);
+      setToastMessage(
+        `Database siswa berhasil di-rename menjadi "${result.slot.databaseName}" (TP ${result.slot.tahunPelajaran}).`
+      );
+      return true;
+    } catch {
+      setToastMessage('Terjadi gangguan koneksi saat me-rename database tahun pelajaran.');
+      return false;
+    }
+  };
+
+  const handleToggleStudentSlotLock = async (slotId: string, locked: boolean): Promise<void> => {
+    if (!sessionToken) return;
+    try {
+      const res = await fetch(`/api/student-databases/${encodeURIComponent(slotId)}/lock`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({ locked }),
+      });
+      if (res.status === 401) {
+        handleLockToPemohon('Sesi Petugas TU berakhir.');
+        return;
+      }
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+        setToastMessage(errBody?.error || 'Gagal memperbarui penguncian database tahun pelajaran.');
+        return;
+      }
+      const result = (await res.json()) as {
+        slot: StudentDatabaseSlot;
+        slots: StudentDatabaseSlot[];
+        students: DapodikStudent[];
+        academicYearLock: AcademicYearLockConfig;
+      };
+      setStudentDatabaseSlots(result.slots);
+      setStudents(result.students);
+      setAcademicYearLock(result.academicYearLock);
+      setToastMessage(
+        locked
+          ? `Database "${result.slot.databaseName}" (TP ${result.slot.tahunPelajaran}) dikunci.`
+          : `Kunci database "${result.slot.databaseName}" (TP ${result.slot.tahunPelajaran}) dibuka.`
+      );
+    } catch {
+      setToastMessage('Terjadi gangguan koneksi saat memperbarui penguncian tahun pelajaran.');
+    }
+  };
+
+  const handleSaveAttendanceBatch = async (
+    date: string,
+    rows: Array<{
+      gtkId: string;
+      nama: string;
+      nip: string;
+      kategori: 'Guru' | 'Tendik';
+      jabatan: string;
+      status: GtkAttendanceStatus;
+      jamDatang: string;
+      jamPulang: string;
+      keterangan: string;
+    }>
+  ): Promise<boolean> => {
+    if (!sessionToken) return false;
+    try {
+      const res = await fetch('/api/attendance/batch', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({ date, rows }),
+      });
+      if (res.status === 401) {
+        handleLockToPemohon('Sesi Petugas TU berakhir.');
+        return false;
+      }
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+        setToastMessage(errBody?.error || 'Gagal menyimpan presensi Guru & Tendik.');
+        return false;
+      }
+      const result = (await res.json()) as {
+        savedCount: number;
+        records: GtkAttendanceRecord[];
+      };
+      setAttendanceRecords(result.records);
+      setToastMessage(
+        `Presensi tanggal ${date} untuk ${result.savedCount} Guru & Tendik berhasil disimpan.`
+      );
+      return true;
+    } catch {
+      setToastMessage('Gagal terhubung ke server Presensi Guru & Tendik.');
+      return false;
+    }
+  };
+
+  const handleUploadAttendanceReport = async (payload: {
+    title: string;
+    periodMonth: string;
+    category: AttendanceReportCategory;
+    notes: string;
+    fileName: string;
+    mimeType: string;
+    fileDataBase64: string;
+  }): Promise<boolean> => {
+    if (!sessionToken) return false;
+    try {
+      const res = await fetch('/api/attendance-reports', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      if (res.status === 401) {
+        handleLockToPemohon('Sesi Petugas TU berakhir.');
+        return false;
+      }
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+        setToastMessage(errBody?.error || 'Gagal mengunggah berkas pelaporan presensi.');
+        return false;
+      }
+      const created = (await res.json()) as GtkAttendanceReportFile;
+      setAttendanceReports((prev) => [created, ...prev]);
+      setToastMessage(`Berkas pelaporan "${created.title}" berhasil diunggah.`);
+      return true;
+    } catch {
+      setToastMessage('Gagal terhubung ke server arsip pelaporan presensi.');
+      return false;
+    }
+  };
+
+  const handleDownloadAttendanceReport = async (report: GtkAttendanceReportFile): Promise<void> => {
+    if (!sessionToken) return;
+    try {
+      const res = await fetch(`/api/attendance-reports/${encodeURIComponent(report.id)}/download`, {
+        headers: { Authorization: `Bearer ${sessionToken}` },
+      });
+      if (res.status === 401) {
+        handleLockToPemohon('Sesi Petugas TU berakhir.');
+        return;
+      }
+      if (!res.ok) {
+        setToastMessage('Gagal mengunduh berkas pelaporan presensi.');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = report.fileName || 'pelaporan-presensi.pdf';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setToastMessage('Terjadi gangguan saat mengunduh berkas pelaporan presensi.');
+    }
+  };
+
+  const handleDeleteAttendanceReport = async (id: string): Promise<boolean> => {
+    if (!sessionToken) return false;
+    try {
+      const res = await fetch(`/api/attendance-reports/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${sessionToken}` },
+      });
+      if (res.status === 401) {
+        handleLockToPemohon('Sesi Petugas TU berakhir.');
+        return false;
+      }
+      if (!res.ok) {
+        setToastMessage('Gagal menghapus berkas pelaporan presensi.');
+        return false;
+      }
+      setAttendanceReports((prev) => prev.filter((item) => item.id !== id));
+      setToastMessage('Berkas pelaporan presensi dihapus dari arsip.');
+      return true;
+    } catch {
+      setToastMessage('Terjadi gangguan saat menghapus berkas pelaporan presensi.');
+      return false;
     }
   };
 
@@ -1107,7 +1396,7 @@ export default function App() {
   const handleRefreshRepositoryStatuses = async () => {
     if (!sessionToken) return;
     await loadProtectedData(sessionToken);
-    setToastMessage('Status 7 repositori database berhasil disegarkan.');
+    setToastMessage('Status 9 repositori database berhasil disegarkan.');
   };
 
   const handleExportBackupBundle = async (
@@ -1188,11 +1477,14 @@ export default function App() {
           gtkList: DapodikGtk[];
           rombels: DapodikRombel[];
           movementLogs?: DataMovementLogEntry[];
+          attendanceRecords?: GtkAttendanceRecord[];
+          attendanceReports?: GtkAttendanceReportFile[];
           kopSurat: KopSuratConfig;
           reportingPortal: ReportingPortalConfig;
           tuStaff: TuStaffConfig;
           backupSettings: BackupSettingsConfig;
           academicYearLock?: AcademicYearLockConfig;
+          studentDatabaseSlots?: StudentDatabaseSlot[];
         };
       };
       setRequests(result.data.requests);
@@ -1201,11 +1493,20 @@ export default function App() {
       setGtkList(result.data.gtkList);
       setRombels(result.data.rombels);
       if (Array.isArray(result.data.movementLogs)) setMovementLogs(result.data.movementLogs);
+      if (Array.isArray(result.data.attendanceRecords)) {
+        setAttendanceRecords(result.data.attendanceRecords);
+      }
+      if (Array.isArray(result.data.attendanceReports)) {
+        setAttendanceReports(result.data.attendanceReports);
+      }
       setKopSuratConfig(result.data.kopSurat);
       setReportingPortal(result.data.reportingPortal);
       setTuStaffConfig(result.data.tuStaff);
       setBackupSettings(result.data.backupSettings);
       if (result.data.academicYearLock) setAcademicYearLock(result.data.academicYearLock);
+      if (Array.isArray(result.data.studentDatabaseSlots) && result.data.studentDatabaseSlots.length > 0) {
+        setStudentDatabaseSlots(result.data.studentDatabaseSlots);
+      }
       setRepositoryStatuses(result.repositories);
       const msg = `Restore selesai (${result.summary.restoredKeys.length} repositori berhasil dipulihkan).`;
       setToastMessage(msg);
@@ -1347,6 +1648,7 @@ export default function App() {
     antrean: 'Kelola Antrean',
     dapodik: 'Database Siswa Dapodik',
     gtk: 'Database GTK Dapodik',
+    presensi: 'Presensi Guru & Tendik',
     rombel: 'Setting Rombel & Wali Kelas',
     agenda: 'Buku Agenda Surat TU',
     cetak: 'Cetak Dokumen Resmi',
@@ -1482,6 +1784,11 @@ export default function App() {
                 rombels={rombels}
                 userMode={userMode}
                 academicYearLock={academicYearLock}
+                studentDatabaseSlots={studentDatabaseSlots}
+                selectedSlotId={selectedStudentSlotId}
+                onSelectSlot={setSelectedStudentSlotId}
+                onRenameSlot={handleRenameStudentSlot}
+                onToggleSlotLock={handleToggleStudentSlotLock}
                 movementLogs={movementLogs}
                 onToggleDatabaseLock={(locked) => handleToggleDatabaseLock('students', locked)}
                 onSaveStudent={handleSaveStudent}
@@ -1537,6 +1844,39 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void requestPetugasAccess('gtk')}
+                  className="mt-5 inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Masukkan Token Petugas TU</span>
+                </button>
+              </div>
+            ))}
+
+          {activeTab === 'presensi' &&
+            (userMode === 'petugas' && sessionToken ? (
+              <GtkAttendanceView
+                gtkList={gtkList}
+                attendanceRecords={attendanceRecords}
+                attendanceReports={attendanceReports}
+                kopSurat={kopSuratConfig}
+                tuStaff={tuStaffConfig}
+                onSaveAttendanceBatch={handleSaveAttendanceBatch}
+                onUploadReport={handleUploadAttendanceReport}
+                onDownloadReport={handleDownloadAttendanceReport}
+                onDeleteReport={handleDeleteAttendanceReport}
+              />
+            ) : (
+              <div className="rounded-xl border border-slate-200 bg-white px-6 py-16 text-center">
+                <Lock className="mx-auto h-10 w-10 text-slate-400" aria-hidden="true" />
+                <h2 className="mt-3 text-base font-semibold text-slate-900">
+                  Presensi Guru &amp; Tendik Terproteksi Token
+                </h2>
+                <p className="mx-auto mt-1 max-w-md text-sm text-slate-600">
+                  Pencatatan kehadiran harian, cetak laporan resmi presensi, serta unggah/unduh berkas pelaporan hanya dapat diakses oleh Petugas Tata Usaha.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void requestPetugasAccess('presensi')}
                   className="mt-5 inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
                 >
                   <Lock className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1636,6 +1976,8 @@ export default function App() {
                 gtkList={gtkList}
                 rombels={rombels}
                 movementLogs={movementLogs}
+                attendanceRecords={attendanceRecords}
+                attendanceReports={attendanceReports}
                 academicYearLock={academicYearLock}
                 backupSettings={backupSettings}
                 repositoryStatuses={repositoryStatuses}

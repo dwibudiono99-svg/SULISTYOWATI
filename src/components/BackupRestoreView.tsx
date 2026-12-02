@@ -30,6 +30,8 @@ import {
   DapodikRombel,
   DapodikStudent,
   DataMovementLogEntry,
+  GtkAttendanceRecord,
+  GtkAttendanceReportFile,
   RepositoryStatusItem,
   ServiceRequest,
 } from '../types/tu';
@@ -80,6 +82,8 @@ interface BackupRestoreViewProps {
   gtkList: DapodikGtk[];
   rombels: DapodikRombel[];
   movementLogs?: DataMovementLogEntry[];
+  attendanceRecords?: GtkAttendanceRecord[];
+  attendanceReports?: GtkAttendanceReportFile[];
   academicYearLock?: AcademicYearLockConfig;
   backupSettings: BackupSettingsConfig;
   repositoryStatuses: RepositoryStatusItem[];
@@ -127,6 +131,14 @@ const REPO_LABELS: Record<BackupRepositoryKey, { title: string; subtitle: string
     title: 'Pelacakan Keluar Masuk Data (Siswa & GTK)',
     subtitle: 'database/dapodik-mutasi-log.json',
   },
+  attendanceRecords: {
+    title: 'Presensi Kehadiran Guru & Tendik',
+    subtitle: 'database/presensi-gtk.json',
+  },
+  attendanceReports: {
+    title: 'Arsip Upload Pelaporan Presensi Resmi',
+    subtitle: 'database/presensi-pelaporan.json',
+  },
 };
 
 const ALL_REPO_KEYS: BackupRepositoryKey[] = [
@@ -137,6 +149,8 @@ const ALL_REPO_KEYS: BackupRepositoryKey[] = [
   'gtk',
   'rombels',
   'movementLogs',
+  'attendanceRecords',
+  'attendanceReports',
 ];
 
 interface ParsedJsonBackupPreview {
@@ -159,6 +173,8 @@ function parseBackupPreview(fileName: string, raw: unknown): ParsedJsonBackupPre
     gtk: 0,
     rombels: 0,
     movementLogs: 0,
+    attendanceRecords: 0,
+    attendanceReports: 0,
   };
   const availableKeys: BackupRepositoryKey[] = [];
 
@@ -192,6 +208,14 @@ function parseBackupPreview(fileName: string, raw: unknown): ParsedJsonBackupPre
       counts.movementLogs = repos.movementLogs.length;
       availableKeys.push('movementLogs');
     }
+    if (Array.isArray(repos.attendanceRecords)) {
+      counts.attendanceRecords = repos.attendanceRecords.length;
+      availableKeys.push('attendanceRecords');
+    }
+    if (Array.isArray(repos.attendanceReports)) {
+      counts.attendanceReports = repos.attendanceReports.length;
+      availableKeys.push('attendanceReports');
+    }
     return availableKeys.length > 0
       ? {
           fileName,
@@ -214,6 +238,8 @@ function parseBackupPreview(fileName: string, raw: unknown): ParsedJsonBackupPre
       'dapodik-gtk': 'gtk',
       'dapodik-rombel': 'rombels',
       'dapodik-mutasi-log': 'movementLogs',
+      'presensi-gtk': 'attendanceRecords',
+      'presensi-pelaporan': 'attendanceReports',
     };
     const key = repoMap[obj.repository];
     if (!key) return null;
@@ -239,6 +265,8 @@ export function BackupRestoreView({
   gtkList,
   rombels,
   movementLogs = [],
+  attendanceRecords = [],
+  attendanceReports = [],
   academicYearLock,
   backupSettings,
   repositoryStatuses,
@@ -332,6 +360,8 @@ export function BackupRestoreView({
       gtk: gtkList.length,
       rombels: rombels.length,
       movementLogs: movementLogs.length,
+      attendanceRecords: attendanceRecords.length,
+      attendanceReports: attendanceReports.length,
       settings: 1,
     }),
     [
@@ -341,6 +371,8 @@ export function BackupRestoreView({
       gtkList.length,
       rombels.length,
       movementLogs.length,
+      attendanceRecords.length,
+      attendanceReports.length,
     ]
   );
 
@@ -593,6 +625,8 @@ export function BackupRestoreView({
           gtkList,
           rombels,
           movementLogs,
+          attendanceRecords,
+          attendanceReports,
         });
         attachments.push({
           filename: buildBackupFileName(emailScopeToSend, 'xlsx'),
@@ -608,7 +642,7 @@ export function BackupRestoreView({
         '',
         `Waktu Ekspor    : ${new Date(bundle.exportedAt).toLocaleString('id-ID')}`,
         `Diekspor oleh   : ${bundle.exportedBy}`,
-        `Cakupan Backup  : ${emailScopeToSend === 'all' ? 'Seluruh Repositori (7 Modul)' : emailScopeToSend}`,
+        `Cakupan Backup  : ${emailScopeToSend === 'all' ? 'Seluruh Repositori (9 Modul)' : emailScopeToSend}`,
         '',
         'Ringkasan Jumlah Data:',
         `- Permohonan Surat Layanan : ${bundle.counts.requests} data`,
@@ -617,6 +651,8 @@ export function BackupRestoreView({
         `- GTK Dapodik              : ${bundle.counts.gtk} PTK`,
         `- Rombel & Wali Kelas      : ${bundle.counts.rombels} rombel`,
         `- Log Keluar Masuk Data    : ${bundle.counts.movementLogs} riwayat`,
+        `- Presensi Guru & Tendik   : ${bundle.counts.attendanceRecords} catatan`,
+        `- Arsip Pelaporan Presensi : ${bundle.counts.attendanceReports} berkas`,
         `- Pengaturan Kop & Sistem  : ${bundle.counts.settings} paket konfigurasi`,
         '',
         'Berkas .json terlampir dapat dipulihkan kapan saja melalui menu Backup & Restore di Portal Petugas TU.',
@@ -749,7 +785,7 @@ export function BackupRestoreView({
           <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-slate-900">
-                Status 7 Database Repositori Aktif
+                Status 9 Database Repositori Aktif
               </h3>
               {backupSettings.lastBackupAt && (
                 <span className="text-xs text-slate-500">
@@ -817,7 +853,7 @@ export function BackupRestoreView({
                     className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
                   >
                     <option value="all">
-                      Semua Repositori Lengkap (Permohonan, Agenda, Pengaturan, Siswa, GTK, Rombel, Log Mutasi)
+                      Semua Repositori Lengkap (Permohonan, Agenda, Pengaturan, Siswa, GTK, Rombel, Log Mutasi, Presensi & Pelaporan)
                     </option>
                     <option value="requests">Hanya Permohonan Surat Layanan TU ({requests.length})</option>
                     <option value="agenda">Hanya Buku Agenda Surat ({agendaEntries.length})</option>
@@ -825,6 +861,8 @@ export function BackupRestoreView({
                     <option value="gtk">Hanya Database GTK Dapodik ({gtkList.length})</option>
                     <option value="rombels">Hanya Rombel & Wali Kelas ({rombels.length})</option>
                     <option value="movementLogs">Hanya Pelacakan Keluar Masuk Data ({movementLogs.length})</option>
+                    <option value="attendanceRecords">Hanya Presensi Guru & Tendik ({attendanceRecords.length})</option>
+                    <option value="attendanceReports">Hanya Arsip Pelaporan Presensi ({attendanceReports.length})</option>
                     <option value="settings">Hanya Pengaturan Kop, Loket & Petugas TU</option>
                   </select>
                 </div>
@@ -1048,6 +1086,8 @@ export function BackupRestoreView({
                       gtkList,
                       rombels,
                       movementLogs,
+                      attendanceRecords,
+                      attendanceReports,
                     });
                     downloadBlobFile(
                       new Blob([bytes.buffer as ArrayBuffer], {
@@ -1421,6 +1461,8 @@ export function BackupRestoreView({
                     <option value="gtk">GTK Dapodik</option>
                     <option value="rombels">Rombel & Wali Kelas</option>
                     <option value="movementLogs">Pelacakan Keluar Masuk Data</option>
+                    <option value="attendanceRecords">Presensi Guru & Tendik</option>
+                    <option value="attendanceReports">Arsip Pelaporan Presensi</option>
                     <option value="settings">Pengaturan & Kop</option>
                   </select>
                 </div>
@@ -1572,7 +1614,7 @@ export function BackupRestoreView({
                     className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
                   >
                     <option value="all">
-                      Semua Repositori (Permohonan, Agenda, Siswa, GTK, Rombel, Log Mutasi, Pengaturan)
+                      Semua Repositori (Permohonan, Agenda, Siswa, GTK, Rombel, Log Mutasi, Presensi & Pelaporan, Pengaturan)
                     </option>
                     <option value="requests">Permohonan Surat Layanan TU</option>
                     <option value="agenda">Buku Agenda Surat</option>
@@ -1580,6 +1622,8 @@ export function BackupRestoreView({
                     <option value="gtk">Database GTK Dapodik</option>
                     <option value="rombels">Rombel & Wali Kelas</option>
                     <option value="movementLogs">Pelacakan Keluar Masuk Data</option>
+                    <option value="attendanceRecords">Presensi Guru & Tendik</option>
+                    <option value="attendanceReports">Arsip Pelaporan Presensi</option>
                     <option value="settings">Pengaturan & Kop Surat</option>
                   </select>
                 </div>

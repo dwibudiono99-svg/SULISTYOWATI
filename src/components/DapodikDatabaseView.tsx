@@ -1,10 +1,12 @@
 import {
   AlertTriangle,
+  CalendarRange,
   CheckCircle2,
   Download,
   FileSpreadsheet,
   History,
   Lock,
+  Pencil,
   Plus,
   Search,
   Sparkles,
@@ -15,12 +17,17 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
+  DEFAULT_STUDENT_DATABASE_SLOT_ID,
+  DEFAULT_STUDENT_DATABASE_SLOTS,
+} from '../config/schoolConfig';
+import {
   AcademicYearLockConfig,
   DapodikRombel,
   DapodikStudent,
   DapodikValidationLevel,
   DataMovementLogEntry,
   ServiceCategoryId,
+  StudentDatabaseSlot,
   UserMode,
 } from '../types/tu';
 import { findDuplicateStudents } from '../utils/deduplicationUtils';
@@ -39,6 +46,11 @@ interface DapodikDatabaseViewProps {
   rombels: DapodikRombel[];
   userMode: UserMode;
   academicYearLock: AcademicYearLockConfig;
+  studentDatabaseSlots?: StudentDatabaseSlot[];
+  selectedSlotId?: string;
+  onSelectSlot?: (slotId: string) => void;
+  onRenameSlot?: (slotId: string, tahunPelajaran: string, databaseName: string) => Promise<boolean>;
+  onToggleSlotLock?: (slotId: string, locked: boolean) => Promise<void>;
   movementLogs: DataMovementLogEntry[];
   onToggleDatabaseLock: (locked: boolean) => Promise<void>;
   onSaveStudent: (student: DapodikStudent, isNew: boolean) => void;
@@ -53,6 +65,11 @@ export function DapodikDatabaseView({
   rombels,
   userMode,
   academicYearLock,
+  studentDatabaseSlots = DEFAULT_STUDENT_DATABASE_SLOTS,
+  selectedSlotId = DEFAULT_STUDENT_DATABASE_SLOT_ID,
+  onSelectSlot,
+  onRenameSlot,
+  onToggleSlotLock,
   movementLogs,
   onToggleDatabaseLock,
   onSaveStudent,
@@ -62,6 +79,8 @@ export function DapodikDatabaseView({
   onOpenDeduplicate,
 }: DapodikDatabaseViewProps) {
   const [subView, setSubView] = useState<'database' | 'mutasi'>('database');
+  const [internalSlotId, setInternalSlotId] = useState<string>(DEFAULT_STUDENT_DATABASE_SLOT_ID);
+  const [showAllYears, setShowAllYears] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [gradeFilter, setGradeFilter] = useState<'ALL' | 'X' | 'XI' | 'XII' | 'Alumni'>('ALL');
   const [rombelFilter, setRombelFilter] = useState<string>('ALL');
@@ -72,6 +91,68 @@ export function DapodikDatabaseView({
   const [importExportTab, setImportExportTab] = useState<'import' | 'export'>('import');
   const [confirmLockModal, setConfirmLockModal] = useState<boolean | null>(null);
   const [updatingLock, setUpdatingLock] = useState(false);
+  const [renameModalOpen, setRenameModalOpen] = useState(false);
+  const [renameTpInput, setRenameTpInput] = useState('');
+  const [renameDbNameInput, setRenameDbNameInput] = useState('');
+  const [renameError, setRenameError] = useState('');
+  const [savingRename, setSavingRename] = useState(false);
+
+  const effectiveSlotId = onSelectSlot ? selectedSlotId : internalSlotId;
+  const setActiveSlotId = (slotId: string) => {
+    setShowAllYears(false);
+    if (onSelectSlot) {
+      onSelectSlot(slotId);
+    } else {
+      setInternalSlotId(slotId);
+    }
+  };
+
+  const activeSlot = useMemo(
+    () =>
+      studentDatabaseSlots.find((s) => s.id === effectiveSlotId) ??
+      studentDatabaseSlots.find((s) => s.id === DEFAULT_STUDENT_DATABASE_SLOT_ID) ??
+      studentDatabaseSlots[5] ?? {
+        id: DEFAULT_STUDENT_DATABASE_SLOT_ID,
+        tahunPelajaran: academicYearLock.tahunPelajaran,
+        databaseName: `Database Peserta Didik TP ${academicYearLock.tahunPelajaran}`,
+        offsetFromCurrent: 0,
+        isLocked: academicYearLock.studentsLocked,
+        lockedAt: academicYearLock.studentsLockedAt,
+        lockedBy: academicYearLock.studentsLockedBy,
+        updatedAt: academicYearLock.updatedAt,
+        updatedBy: academicYearLock.updatedBy,
+      },
+    [studentDatabaseSlots, effectiveSlotId, academicYearLock]
+  );
+
+  const slotStudentCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const s of students) {
+      const sid = s.databaseSlotId?.trim() || DEFAULT_STUDENT_DATABASE_SLOT_ID;
+      map.set(sid, (map.get(sid) ?? 0) + 1);
+    }
+    return map;
+  }, [students]);
+
+  const scopedStudents = useMemo(() => {
+    if (showAllYears) return students;
+    return students.filter(
+      (s) => (s.databaseSlotId?.trim() || DEFAULT_STUDENT_DATABASE_SLOT_ID) === activeSlot.id
+    );
+  }, [students, showAllYears, activeSlot.id]);
+
+  const pastSlots = useMemo(
+    () => studentDatabaseSlots.filter((s) => s.offsetFromCurrent < 0),
+    [studentDatabaseSlots]
+  );
+  const currentSlotItem = useMemo(
+    () => studentDatabaseSlots.find((s) => s.offsetFromCurrent === 0) ?? activeSlot,
+    [studentDatabaseSlots, activeSlot]
+  );
+  const futureSlots = useMemo(
+    () => studentDatabaseSlots.filter((s) => s.offsetFromCurrent > 0),
+    [studentDatabaseSlots]
+  );
 
   const siswaMovementCount = useMemo(
     () => movementLogs.filter((item) => item.domain === 'siswa').length,
@@ -80,16 +161,16 @@ export function DapodikDatabaseView({
 
   const enrichedStudents = useMemo(
     () =>
-      students.map((s) => ({
+      scopedStudents.map((s) => ({
         student: s,
         validation: validateDapodikStudent(s),
       })),
-    [students]
+    [scopedStudents]
   );
 
   const duplicateGroupsCount = useMemo(
-    () => findDuplicateStudents(students, 'all').length,
-    [students]
+    () => findDuplicateStudents(scopedStudents, 'all').length,
+    [scopedStudents]
   );
 
   const stats = useMemo(() => {
@@ -104,7 +185,7 @@ export function DapodikDatabaseView({
 
   const rombelOptions = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const s of students) {
+    for (const s of scopedStudents) {
       const k = normalizeRombelKey(s.rombelSaatIni);
       if (!k) continue;
       counts.set(k, (counts.get(k) ?? 0) + 1);
@@ -121,7 +202,7 @@ export function DapodikDatabaseView({
         key: normalizeRombelKey(r.namaRombel),
         count: counts.get(normalizeRombelKey(r.namaRombel)) ?? 0,
       }));
-  }, [sortedRombels, students, gradeFilter]);
+  }, [sortedRombels, scopedStudents, gradeFilter]);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -146,20 +227,194 @@ export function DapodikDatabaseView({
     });
   }, [enrichedStudents, searchQuery, gradeFilter, rombelFilter, validationFilter]);
 
+  const openRenameDialog = () => {
+    setRenameTpInput(activeSlot.tahunPelajaran);
+    setRenameDbNameInput(activeSlot.databaseName);
+    setRenameError('');
+    setRenameModalOpen(true);
+  };
+
+  const handleConfirmRename = async () => {
+    const cleanTp = renameTpInput.trim();
+    if (!cleanTp) {
+      setRenameError('Tahun Pelajaran tidak boleh kosong.');
+      return;
+    }
+    if (!onRenameSlot) return;
+    setSavingRename(true);
+    setRenameError('');
+    try {
+      const nextName = renameDbNameInput.trim() || `Database Peserta Didik TP ${cleanTp}`;
+      const ok = await onRenameSlot(activeSlot.id, cleanTp, nextName);
+      if (ok) {
+        setRenameModalOpen(false);
+      } else {
+        setRenameError('Gagal memperbarui nama database tahun pelajaran.');
+      }
+    } finally {
+      setSavingRename(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
-      {/* Banner Penguncian Database Peserta Didik Tahun Pelajaran 2026/2027 & Tab Pelacakan */}
+      {/* Selector 11 Database Peserta Didik (5 Tahun Sebelumnya, Tahun Aktif, 5 Tahun Sesudahnya) */}
+      <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
+        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+          <div className="flex items-start gap-2.5">
+            <CalendarRange className="mt-0.5 h-5 w-5 shrink-0 text-blue-700" aria-hidden="true" />
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Arsip & Tahun Pelajaran Database Peserta Didik (11 Tahun)
+              </h2>
+              <p className="text-xs text-slate-600">
+                Tersedia 5 tahun sebelumnya, tahun aktif ({currentSlotItem.tahunPelajaran}), dan 5 tahun sesudahnya. Setiap slot database dapat di-rename sesuai input Tahun Pelajaran.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowAllYears((prev) => !prev)}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap ${
+                showAllYears
+                  ? 'border-slate-900 bg-slate-900 text-white'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <span>Semua Tahun ({students.length})</span>
+            </button>
+            {onRenameSlot && (
+              <button
+                type="button"
+                onClick={openRenameDialog}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+              >
+                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Rename TP ({activeSlot.tahunPelajaran})</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-4 grid gap-3 lg:grid-cols-3">
+          {/* 5 Tahun Sebelumnya */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              5 Tahun Sebelumnya
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {pastSlots.map((slot) => {
+                const count = slotStudentCounts.get(slot.id) ?? 0;
+                const isSelected = !showAllYears && activeSlot.id === slot.id;
+                return (
+                  <button
+                    key={slot.id}
+                    type="button"
+                    onClick={() => setActiveSlotId(slot.id)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                      isSelected
+                        ? 'border-blue-700 bg-blue-700 text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    {slot.isLocked && <Lock className="h-3 w-3 shrink-0 opacity-80" aria-hidden="true" />}
+                    <span>{slot.tahunPelajaran}</span>
+                    <span
+                      className={`font-mono text-[11px] tabular-nums ${
+                        isSelected ? 'text-blue-100' : 'text-slate-500'
+                      }`}
+                    >
+                      ({count})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Tahun Aktif */}
+          <div className="rounded-lg border border-blue-200 bg-blue-50/40 p-3">
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-blue-800">
+              Tahun Pelajaran Aktif
+            </p>
+            <button
+              type="button"
+              onClick={() => setActiveSlotId(currentSlotItem.id)}
+              className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs font-semibold transition-colors ${
+                !showAllYears && activeSlot.id === currentSlotItem.id
+                  ? 'border-blue-700 bg-blue-700 text-white'
+                  : 'border-blue-200 bg-white text-slate-900 hover:bg-blue-50'
+              }`}
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                {currentSlotItem.isLocked && (
+                  <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span className="truncate">{currentSlotItem.databaseName}</span>
+              </span>
+              <span
+                className={`ml-2 shrink-0 font-mono text-xs tabular-nums ${
+                  !showAllYears && activeSlot.id === currentSlotItem.id
+                    ? 'text-blue-100'
+                    : 'text-blue-700'
+                }`}
+              >
+                {slotStudentCounts.get(currentSlotItem.id) ?? 0} siswa
+              </span>
+            </button>
+          </div>
+
+          {/* 5 Tahun Sesudahnya */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              5 Tahun Sesudahnya
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {futureSlots.map((slot) => {
+                const count = slotStudentCounts.get(slot.id) ?? 0;
+                const isSelected = !showAllYears && activeSlot.id === slot.id;
+                return (
+                  <button
+                    key={slot.id}
+                    type="button"
+                    onClick={() => setActiveSlotId(slot.id)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                      isSelected
+                        ? 'border-blue-700 bg-blue-700 text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    {slot.isLocked && <Lock className="h-3 w-3 shrink-0 opacity-80" aria-hidden="true" />}
+                    <span>{slot.tahunPelajaran}</span>
+                    <span
+                      className={`font-mono text-[11px] tabular-nums ${
+                        isSelected ? 'text-blue-100' : 'text-slate-500'
+                      }`}
+                    >
+                      ({count})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Banner Penguncian Database Peserta Didik Slot Terpilih & Tab Pelacakan */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
           <div className="flex items-start gap-3">
             <div
               className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border ${
-                academicYearLock.studentsLocked
+                activeSlot.isLocked
                   ? 'border-blue-200 bg-blue-50 text-blue-700'
                   : 'border-amber-200 bg-amber-50 text-amber-700'
               }`}
             >
-              {academicYearLock.studentsLocked ? (
+              {activeSlot.isLocked ? (
                 <Lock className="h-5 w-5" aria-hidden="true" />
               ) : (
                 <Unlock className="h-5 w-5" aria-hidden="true" />
@@ -168,28 +423,28 @@ export function DapodikDatabaseView({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-slate-900">
-                  Database Peserta Didik Tahun Pelajaran {academicYearLock.tahunPelajaran}
+                  {showAllYears
+                    ? `Gabungan Seluruh Tahun Pelajaran (Target Input: ${activeSlot.databaseName})`
+                    : activeSlot.databaseName}
                 </h2>
                 <span
                   className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-bold ${
-                    academicYearLock.studentsLocked
+                    activeSlot.isLocked
                       ? 'border-blue-200 bg-blue-50 text-blue-800'
                       : 'border-amber-200 bg-amber-50 text-amber-800'
                   }`}
                 >
-                  {academicYearLock.studentsLocked
-                    ? `Terkunci TP ${academicYearLock.tahunPelajaran}`
-                    : 'Kunci Terbuka Sementara'}
+                  {activeSlot.isLocked
+                    ? `Terkunci TP ${activeSlot.tahunPelajaran}`
+                    : `Terbuka · TP ${activeSlot.tahunPelajaran}`}
                 </span>
               </div>
               <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                Data hasil impor otomatis dikunci ke Database Peserta Didik Tahun Pelajaran{' '}
-                {academicYearLock.tahunPelajaran}. Jumlah siswa tetap dapat bertambah atau berkurang
-                sesuai data masuk/mutasi dan terekam pada Pelacakan Keluar Masuk Data.
-                {academicYearLock.studentsLockedAt && (
+                Data hasil impor otomatis dikunci ke {activeSlot.databaseName} (TP {activeSlot.tahunPelajaran}). Jumlah siswa tetap dapat bertambah atau berkurang sesuai data masuk/mutasi dan terekam pada Pelacakan Keluar Masuk Data.
+                {activeSlot.lockedAt && activeSlot.isLocked && (
                   <span className="ml-1 text-slate-500">
-                    (Dikunci {formatTanggalIndonesia(academicYearLock.studentsLockedAt, true)} oleh{' '}
-                    {academicYearLock.studentsLockedBy || 'Petugas TU'})
+                    (Dikunci {formatTanggalIndonesia(activeSlot.lockedAt, true)} oleh{' '}
+                    {activeSlot.lockedBy || 'Petugas TU'})
                   </span>
                 )}
               </p>
@@ -208,7 +463,9 @@ export function DapodikDatabaseView({
                 }`}
               >
                 <Users className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Database Siswa ({students.length})</span>
+                <span>
+                  {showAllYears ? `Semua Siswa (${scopedStudents.length})` : `Siswa TP Ini (${scopedStudents.length})`}
+                </span>
               </button>
               <button
                 type="button"
@@ -226,14 +483,14 @@ export function DapodikDatabaseView({
 
             <button
               type="button"
-              onClick={() => setConfirmLockModal(!academicYearLock.studentsLocked)}
+              onClick={() => setConfirmLockModal(!activeSlot.isLocked)}
               className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap ${
-                academicYearLock.studentsLocked
+                activeSlot.isLocked
                   ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                   : 'border-blue-600 bg-blue-700 text-white hover:bg-blue-800'
               }`}
             >
-              {academicYearLock.studentsLocked ? (
+              {activeSlot.isLocked ? (
                 <>
                   <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Buka Kunci</span>
@@ -241,7 +498,7 @@ export function DapodikDatabaseView({
               ) : (
                 <>
                   <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Kunci ke TP {academicYearLock.tahunPelajaran}</span>
+                  <span>Kunci ke TP {activeSlot.tahunPelajaran}</span>
                 </>
               )}
             </button>
@@ -252,7 +509,7 @@ export function DapodikDatabaseView({
       {subView === 'mutasi' ? (
         <DataMovementTrackerPanel
           domain="siswa"
-          tahunPelajaran={academicYearLock.tahunPelajaran}
+          tahunPelajaran={activeSlot.tahunPelajaran}
           logs={movementLogs}
         />
       ) : (
@@ -547,7 +804,14 @@ export function DapodikDatabaseView({
           setCreatingNew(false);
         }}
         onSave={(saved, isNew) => {
-          onSaveStudent(saved, isNew);
+          onSaveStudent(
+            {
+              ...saved,
+              databaseSlotId: saved.databaseSlotId || activeSlot.id,
+              tahunPelajaran: saved.tahunPelajaran || activeSlot.tahunPelajaran,
+            },
+            isNew
+          );
           setInspectedStudent(null);
           setCreatingNew(false);
         }}
@@ -564,9 +828,10 @@ export function DapodikDatabaseView({
       <DapodikImportExportModal
         open={importExportOpen}
         initialTab={importExportTab}
-        students={students}
-        isDatabaseLocked={academicYearLock.studentsLocked}
-        tahunPelajaran={academicYearLock.tahunPelajaran}
+        students={scopedStudents}
+        isDatabaseLocked={activeSlot.isLocked}
+        tahunPelajaran={activeSlot.tahunPelajaran}
+        databaseName={activeSlot.databaseName}
         onClose={() => setImportExportOpen(false)}
         onConfirmImport={onImportStudents}
       />
@@ -580,13 +845,13 @@ export function DapodikDatabaseView({
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
             <h3 className="text-base font-bold text-slate-900">
               {confirmLockModal
-                ? `Kunci Database Peserta Didik TP ${academicYearLock.tahunPelajaran}`
-                : `Buka Kunci Sementara Database TP ${academicYearLock.tahunPelajaran}`}
+                ? `Kunci ${activeSlot.databaseName}`
+                : `Buka Kunci Sementara TP ${activeSlot.tahunPelajaran}`}
             </h3>
             <p className="mt-2 text-xs leading-relaxed text-slate-600">
               {confirmLockModal
-                ? `Seluruh data siswa akan dikunci ke Database Peserta Didik Tahun Pelajaran ${academicYearLock.tahunPelajaran}. Penggantian massal (Replace) dicegah, sementara penambahan, pengurangan, mutasi, dan pembaruan tetap dapat dilakukan serta terekam pada Pelacakan Keluar Masuk Data.`
-                : `Membuka kunci mengizinkan impor mode Ganti Seluruh Database (Replace). Setiap perubahan keluar-masuk data tetap akan terekam.`}
+                ? `Seluruh data siswa pada slot ini akan dikunci ke ${activeSlot.databaseName} (TP ${activeSlot.tahunPelajaran}). Penggantian massal (Replace) dicegah, sementara penambahan, pengurangan, mutasi, dan pembaruan tetap dapat dilakukan serta terekam pada Pelacakan Keluar Masuk Data.`
+                : `Membuka kunci mengizinkan impor mode Ganti Seluruh Database (Replace) pada slot TP ${activeSlot.tahunPelajaran}. Setiap perubahan keluar-masuk data tetap akan terekam.`}
             </p>
             <div className="mt-5 flex justify-end gap-2">
               <button
@@ -603,7 +868,11 @@ export function DapodikDatabaseView({
                 onClick={async () => {
                   setUpdatingLock(true);
                   try {
-                    await onToggleDatabaseLock(confirmLockModal);
+                    if (onToggleSlotLock) {
+                      await onToggleSlotLock(activeSlot.id, confirmLockModal);
+                    } else {
+                      await onToggleDatabaseLock(confirmLockModal);
+                    }
                     setConfirmLockModal(null);
                   } finally {
                     setUpdatingLock(false);
@@ -612,6 +881,85 @@ export function DapodikDatabaseView({
                 className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
               >
                 {updatingLock ? 'Memproses...' : 'Konfirmasi'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {renameModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <h3 className="text-base font-bold text-slate-900">
+              Rename Tahun Pelajaran Database Peserta Didik
+            </h3>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600">
+              Ubah label Tahun Pelajaran dan nama database untuk slot ini. Seluruh data peserta didik di dalamnya otomatis mengikuti label Tahun Pelajaran baru.
+            </p>
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Input Tahun Pelajaran <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={renameTpInput}
+                  onChange={(e) => {
+                    const nextTp = e.target.value;
+                    setRenameTpInput(nextTp);
+                    if (
+                      renameDbNameInput.startsWith('Database Peserta Didik TP ') ||
+                      !renameDbNameInput.trim()
+                    ) {
+                      setRenameDbNameInput(`Database Peserta Didik TP ${nextTp}`);
+                    }
+                  }}
+                  placeholder="Contoh: 2025/2026 atau 2027/2028"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Nama Database (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={renameDbNameInput}
+                  onChange={(e) => setRenameDbNameInput(e.target.value)}
+                  placeholder="Contoh: Database Peserta Didik TP 2027/2028"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              {renameError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                  {renameError}
+                </div>
+              )}
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={savingRename}
+                onClick={() => setRenameModalOpen(false)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={savingRename}
+                onClick={() => void handleConfirmRename()}
+                className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+              >
+                {savingRename ? 'Menyimpan...' : 'Simpan Nama Tahun Pelajaran'}
               </button>
             </div>
           </div>

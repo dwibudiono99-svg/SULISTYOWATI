@@ -28,6 +28,7 @@ export type WorkspaceTab =
   | 'antrean'
   | 'dapodik'
   | 'gtk'
+  | 'presensi'
   | 'rombel'
   | 'agenda'
   | 'cetak'
@@ -120,10 +121,23 @@ export interface DapodikStudent {
   noSeriIjazahSmp: string;
   statusSiswa: StudentStatus;
   vervalPdSyncAt: string;
+  databaseSlotId?: string;
   tahunPelajaran?: string;
   lockedToAcademicYear?: boolean;
   lockedAt?: string;
   lockedBy?: string;
+}
+
+export interface StudentDatabaseSlot {
+  id: string;
+  tahunPelajaran: string;
+  databaseName: string;
+  offsetFromCurrent: number;
+  isLocked: boolean;
+  lockedAt: string;
+  lockedBy: string;
+  updatedAt: string;
+  updatedBy: string;
 }
 
 export interface DapodikValidationResult {
@@ -383,6 +397,44 @@ export interface DataMovementLogEntry {
   actor: string;
 }
 
+export type GtkAttendanceStatus = 'Hadir' | 'Sakit' | 'Izin' | 'Cuti' | 'Dinas Luar' | 'Alpa';
+
+export interface GtkAttendanceRecord {
+  id: string;
+  date: string;
+  gtkId: string;
+  nama: string;
+  nip: string;
+  kategori: 'Guru' | 'Tendik';
+  jabatan: string;
+  status: GtkAttendanceStatus;
+  jamDatang: string;
+  jamPulang: string;
+  keterangan: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export type AttendanceReportCategory =
+  | 'Rekap Bulanan'
+  | 'Berita Acara'
+  | 'Surat Keterangan'
+  | 'Lainnya';
+
+export interface GtkAttendanceReportFile {
+  id: string;
+  title: string;
+  periodMonth: string;
+  category: AttendanceReportCategory;
+  notes: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  fileDataBase64?: string;
+  uploadedAt: string;
+  uploadedBy: string;
+}
+
 export type BackupRepositoryKey =
   | 'requests'
   | 'agenda'
@@ -390,7 +442,9 @@ export type BackupRepositoryKey =
   | 'students'
   | 'gtk'
   | 'rombels'
-  | 'movementLogs';
+  | 'movementLogs'
+  | 'attendanceRecords'
+  | 'attendanceReports';
 
 export type BackupScopeKey = 'all' | BackupRepositoryKey;
 
@@ -414,6 +468,7 @@ export interface BackupSettingsBundleData {
   tuStaff?: TuStaffConfig;
   backup?: BackupSettingsConfig;
   academicYearLock?: AcademicYearLockConfig;
+  studentDatabaseSlots?: StudentDatabaseSlot[];
 }
 
 export interface BackupBundlePayload {
@@ -429,6 +484,8 @@ export interface BackupBundlePayload {
     gtk: number;
     rombels: number;
     movementLogs: number;
+    attendanceRecords: number;
+    attendanceReports: number;
     settings: number;
   };
   repositories: {
@@ -439,6 +496,8 @@ export interface BackupBundlePayload {
     gtk?: DapodikGtk[];
     rombels?: DapodikRombel[];
     movementLogs?: DataMovementLogEntry[];
+    attendanceRecords?: GtkAttendanceRecord[];
+    attendanceReports?: GtkAttendanceReportFile[];
   };
 }
 

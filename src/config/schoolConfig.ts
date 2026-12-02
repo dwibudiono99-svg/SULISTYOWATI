@@ -4,10 +4,12 @@ import {
   KopSuratConfig,
   ReportingPortalConfig,
   ServiceCatalogItem,
+  StudentDatabaseSlot,
   TuStaffConfig,
 } from '../types/tu';
 
 export const CURRENT_ACADEMIC_YEAR = '2026/2027';
+export const DEFAULT_STUDENT_DATABASE_SLOT_ID = 'tp-2026-2027';
 
 export const SCHOOL_INFO = {
   province: 'PEMERINTAH PROVINSI JAWA TIMUR',
@@ -93,6 +95,31 @@ export const DEFAULT_ACADEMIC_YEAR_LOCK_CONFIG: AcademicYearLockConfig = {
   updatedAt: '2026-11-25T07:00:00+07:00',
   updatedBy: SCHOOL_INFO.staffName,
 };
+
+export function buildDefaultStudentDatabaseSlots(baseStartYear = 2026): StudentDatabaseSlot[] {
+  const slots: StudentDatabaseSlot[] = [];
+  for (let offset = -5; offset <= 5; offset++) {
+    const startYear = baseStartYear + offset;
+    const endYear = startYear + 1;
+    const tp = `${startYear}/${endYear}`;
+    const isCurrent = offset === 0;
+    slots.push({
+      id: `tp-${startYear}-${endYear}`,
+      tahunPelajaran: tp,
+      databaseName: `Database Peserta Didik TP ${tp}`,
+      offsetFromCurrent: offset,
+      isLocked: isCurrent,
+      lockedAt: isCurrent ? '2026-11-25T07:00:00+07:00' : '',
+      lockedBy: isCurrent ? SCHOOL_INFO.staffName : '',
+      updatedAt: '2026-11-25T07:00:00+07:00',
+      updatedBy: SCHOOL_INFO.staffName,
+    });
+  }
+  return slots;
+}
+
+export const DEFAULT_STUDENT_DATABASE_SLOTS: StudentDatabaseSlot[] =
+  buildDefaultStudentDatabaseSlots(2026);
 
 export const TU_SERVICE_CATALOG: ServiceCatalogItem[] = [
   {

@@ -4,6 +4,7 @@ import path from 'node:path';
 import type {
   AcademicYearLockConfig,
   AgendaEntry,
+  AttendanceReportCategory,
   BackupBundlePayload,
   BackupRepositoryKey,
   BackupScopeKey,
@@ -12,12 +13,16 @@ import type {
   DapodikRombel,
   DapodikStudent,
   DataMovementLogEntry,
+  GtkAttendanceRecord,
+  GtkAttendanceReportFile,
+  GtkAttendanceStatus,
   KopDividerStyle,
   KopSuratConfig,
   KopSuratMode,
   PublicTuStaffInfo,
   ReportingPortalConfig,
   ServiceRequest,
+  StudentDatabaseSlot,
   TuStaffConfig,
   TuStaffOperator,
 } from '../src/types/tu.ts';
@@ -30,6 +35,7 @@ export const AUTH_STORE_PATH = path.resolve(AUTH_DATA_DIR, 'tu_auth.json');
 export const LEGACY_STORE_PATH = path.resolve(AUTH_DATA_DIR, 'tu_store.json');
 
 export const CURRENT_ACADEMIC_YEAR = '2026/2027';
+export const DEFAULT_STUDENT_DATABASE_SLOT_ID = 'tp-2026-2027';
 
 export const REPOSITORY_FILES = {
   requests: path.resolve(REPO_DIR, 'persuratan-permohonan.json'),
@@ -39,6 +45,8 @@ export const REPOSITORY_FILES = {
   gtk: path.resolve(REPO_DIR, 'dapodik-gtk.json'),
   rombels: path.resolve(REPO_DIR, 'dapodik-rombel.json'),
   movementLogs: path.resolve(REPO_DIR, 'dapodik-mutasi-log.json'),
+  attendanceRecords: path.resolve(REPO_DIR, 'presensi-gtk.json'),
+  attendanceReports: path.resolve(REPO_DIR, 'presensi-pelaporan.json'),
 } as const;
 
 export const DEFAULT_KOP_SURAT: KopSuratConfig = {
@@ -107,6 +115,31 @@ export const DEFAULT_ACADEMIC_YEAR_LOCK: AcademicYearLockConfig = {
   updatedBy: 'Sulistyowati, S.Pd.',
 };
 
+export function buildDefaultStudentDatabaseSlots(baseStartYear = 2026): StudentDatabaseSlot[] {
+  const slots: StudentDatabaseSlot[] = [];
+  for (let offset = -5; offset <= 5; offset++) {
+    const startYear = baseStartYear + offset;
+    const endYear = startYear + 1;
+    const tp = `${startYear}/${endYear}`;
+    const isCurrent = offset === 0;
+    slots.push({
+      id: `tp-${startYear}-${endYear}`,
+      tahunPelajaran: tp,
+      databaseName: `Database Peserta Didik TP ${tp}`,
+      offsetFromCurrent: offset,
+      isLocked: isCurrent,
+      lockedAt: isCurrent ? '2026-11-25T07:00:00+07:00' : '',
+      lockedBy: isCurrent ? 'Sulistyowati, S.Pd.' : '',
+      updatedAt: '2026-11-25T07:00:00+07:00',
+      updatedBy: 'Sulistyowati, S.Pd.',
+    });
+  }
+  return slots;
+}
+
+export const DEFAULT_STUDENT_DATABASE_SLOTS: StudentDatabaseSlot[] =
+  buildDefaultStudentDatabaseSlots(2026);
+
 export interface ClaimedTokenRecord {
   salt: string;
   hash: string;
@@ -119,6 +152,7 @@ export interface PersuratanSettingsData {
   tuStaff?: TuStaffConfig;
   backup?: BackupSettingsConfig;
   academicYearLock?: AcademicYearLockConfig;
+  studentDatabaseSlots?: StudentDatabaseSlot[];
 }
 
 export interface RepositoryEnvelope<T> {
@@ -249,6 +283,8 @@ const VALID_BACKUP_SCOPES = new Set<BackupScopeKey>([
   'gtk',
   'rombels',
   'movementLogs',
+  'attendanceRecords',
+  'attendanceReports',
 ]);
 
 export function sanitizeAcademicYearLock(
@@ -292,16 +328,66 @@ export function sanitizeAcademicYearLock(
   };
 }
 
+export function sanitizeStudentDatabaseSlots(
+  input: unknown,
+  fallback: StudentDatabaseSlot[] = DEFAULT_STUDENT_DATABASE_SLOTS
+): StudentDatabaseSlot[] {
+  const incomingList = Array.isArray(input) ? (input as Partial<StudentDatabaseSlot>[]) : [];
+  const incomingById = new Map<string, Partial<StudentDatabaseSlot>>();
+  for (const item of incomingList) {
+    if (item && typeof item.id === 'string' && item.id.trim()) {
+      incomingById.set(item.id.trim(), item);
+    }
+  }
+
+  return fallback.map((base) => {
+    const raw = incomingById.get(base.id);
+    if (!raw) return base;
+    const tahunPelajaran =
+      typeof raw.tahunPelajaran === 'string' && raw.tahunPelajaran.trim()
+        ? raw.tahunPelajaran.trim().slice(0, 32)
+        : base.tahunPelajaran;
+    const databaseName =
+      typeof raw.databaseName === 'string' && raw.databaseName.trim()
+        ? raw.databaseName.trim().slice(0, 120)
+        : `Database Peserta Didik TP ${tahunPelajaran}`;
+    return {
+      id: base.id,
+      tahunPelajaran,
+      databaseName,
+      offsetFromCurrent:
+        typeof raw.offsetFromCurrent === 'number' && Number.isFinite(raw.offsetFromCurrent)
+          ? raw.offsetFromCurrent
+          : base.offsetFromCurrent,
+      isLocked: typeof raw.isLocked === 'boolean' ? raw.isLocked : base.isLocked,
+      lockedAt: typeof raw.lockedAt === 'string' ? raw.lockedAt.slice(0, 64) : base.lockedAt,
+      lockedBy: typeof raw.lockedBy === 'string' ? raw.lockedBy.slice(0, 160) : base.lockedBy,
+      updatedAt:
+        typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : base.updatedAt,
+      updatedBy:
+        typeof raw.updatedBy === 'string' && raw.updatedBy.trim()
+          ? raw.updatedBy.trim().slice(0, 160)
+          : base.updatedBy,
+    };
+  });
+}
+
 export function stampStudentAcademicYear(
   student: DapodikStudent,
   tahunPelajaran: string,
   locked: boolean,
   actorName: string,
-  nowIso: string
+  nowIso: string,
+  databaseSlotId?: string
 ): DapodikStudent {
+  const resolvedSlotId =
+    databaseSlotId?.trim() ||
+    student.databaseSlotId?.trim() ||
+    DEFAULT_STUDENT_DATABASE_SLOT_ID;
   return {
     ...student,
-    tahunPelajaran: student.tahunPelajaran?.trim() || tahunPelajaran,
+    databaseSlotId: resolvedSlotId,
+    tahunPelajaran: tahunPelajaran.trim() || student.tahunPelajaran?.trim() || CURRENT_ACADEMIC_YEAR,
     lockedToAcademicYear: locked,
     lockedAt: locked ? student.lockedAt || nowIso : student.lockedAt || '',
     lockedBy: locked ? student.lockedBy || actorName : student.lockedBy || '',
@@ -692,6 +778,7 @@ export function ensureRepositoriesInitialized(): void {
       tuStaff: tuStaffRes,
       backup: backupRes,
       academicYearLock: DEFAULT_ACADEMIC_YEAR_LOCK,
+      studentDatabaseSlots: DEFAULT_STUDENT_DATABASE_SLOTS,
     });
   }
 
@@ -699,19 +786,47 @@ export function ensureRepositoriesInitialized(): void {
     writeMovementLogsRepository([]);
   }
 
-  // Ensure pre-existing Siswa & GTK records inherit TP 2026/2027 lock tags if missing
+  if (!fs.existsSync(REPOSITORY_FILES.attendanceRecords)) {
+    writeAttendanceRecordsRepository([]);
+  }
+
+  if (!fs.existsSync(REPOSITORY_FILES.attendanceReports)) {
+    writeAttendanceReportsRepository([]);
+  }
+
+  // Ensure studentDatabaseSlots exists in settings for pre-existing deployments
+  try {
+    const rawSetEnv = JSON.parse(fs.readFileSync(REPOSITORY_FILES.settings, 'utf8')) as {
+      data?: PersuratanSettingsData;
+    };
+    if (rawSetEnv?.data && !Array.isArray(rawSetEnv.data.studentDatabaseSlots)) {
+      writeSettingsRepository({
+        ...rawSetEnv.data,
+        studentDatabaseSlots: DEFAULT_STUDENT_DATABASE_SLOTS,
+      });
+    }
+  } catch {
+    // Fallback handled by readSettingsRepository
+  }
+
+  // Ensure pre-existing Siswa & GTK records inherit TP 2026/2027 lock tags & databaseSlotId if missing
   const lockNow = DEFAULT_ACADEMIC_YEAR_LOCK;
   const backfillIso = new Date().toISOString();
   const existingStudents = readStudentsRepository();
-  if (existingStudents.some((s) => !s.tahunPelajaran || s.lockedToAcademicYear === undefined)) {
+  if (
+    existingStudents.some(
+      (s) => !s.tahunPelajaran || s.lockedToAcademicYear === undefined || !s.databaseSlotId
+    )
+  ) {
     writeStudentsRepository(
       existingStudents.map((s) =>
         stampStudentAcademicYear(
           s,
-          lockNow.tahunPelajaran,
-          lockNow.studentsLocked,
+          s.tahunPelajaran?.trim() || lockNow.tahunPelajaran,
+          s.lockedToAcademicYear ?? lockNow.studentsLocked,
           lockNow.studentsLockedBy,
-          s.vervalPdSyncAt || backfillIso
+          s.vervalPdSyncAt || backfillIso,
+          s.databaseSlotId?.trim() || DEFAULT_STUDENT_DATABASE_SLOT_ID
         )
       )
     );
@@ -805,18 +920,21 @@ export function readSettingsRepository(): PersuratanSettingsData & {
   tuStaff: TuStaffConfig;
   backup: BackupSettingsConfig;
   academicYearLock: AcademicYearLockConfig;
+  studentDatabaseSlots: StudentDatabaseSlot[];
 } {
   ensureRepositoriesInitialized();
   const fallback: PersuratanSettingsData & {
     tuStaff: TuStaffConfig;
     backup: BackupSettingsConfig;
     academicYearLock: AcademicYearLockConfig;
+    studentDatabaseSlots: StudentDatabaseSlot[];
   } = {
     kopSurat: DEFAULT_KOP_SURAT,
     reportingPortal: DEFAULT_REPORTING_PORTAL,
     tuStaff: DEFAULT_TU_STAFF,
     backup: DEFAULT_BACKUP_SETTINGS,
     academicYearLock: DEFAULT_ACADEMIC_YEAR_LOCK,
+    studentDatabaseSlots: DEFAULT_STUDENT_DATABASE_SLOTS,
   };
   const env = readEnvelope<PersuratanSettingsData>(
     REPOSITORY_FILES.settings,
@@ -826,15 +944,31 @@ export function readSettingsRepository(): PersuratanSettingsData & {
     () => 1
   );
   const gtkList = readGtkRepository();
+  const academicYearLock = sanitizeAcademicYearLock(
+    env.data?.academicYearLock,
+    DEFAULT_ACADEMIC_YEAR_LOCK
+  );
+  const slots = sanitizeStudentDatabaseSlots(
+    env.data?.studentDatabaseSlots,
+    DEFAULT_STUDENT_DATABASE_SLOTS
+  ).map((slot) =>
+    slot.id === DEFAULT_STUDENT_DATABASE_SLOT_ID && !env.data?.studentDatabaseSlots
+      ? {
+          ...slot,
+          tahunPelajaran: academicYearLock.tahunPelajaran,
+          isLocked: academicYearLock.studentsLocked,
+          lockedAt: academicYearLock.studentsLockedAt,
+          lockedBy: academicYearLock.studentsLockedBy,
+        }
+      : slot
+  );
   return {
     kopSurat: sanitizeKopSurat(env.data?.kopSurat, DEFAULT_KOP_SURAT).config,
     reportingPortal: sanitizeReportingPortal(env.data?.reportingPortal, DEFAULT_REPORTING_PORTAL),
     tuStaff: sanitizeTuStaffConfig(env.data?.tuStaff, gtkList, DEFAULT_TU_STAFF),
     backup: sanitizeBackupSettings(env.data?.backup, DEFAULT_BACKUP_SETTINGS).config,
-    academicYearLock: sanitizeAcademicYearLock(
-      env.data?.academicYearLock,
-      DEFAULT_ACADEMIC_YEAR_LOCK
-    ),
+    academicYearLock,
+    studentDatabaseSlots: slots,
   };
 }
 
@@ -963,16 +1097,227 @@ export function appendMovementLogs(
   return merged;
 }
 
+// --- Presensi Kehadiran Guru & Tendik ---
+export function readAttendanceRecordsRepository(): GtkAttendanceRecord[] {
+  ensureRepositoriesInitialized();
+  const env = readEnvelope<GtkAttendanceRecord[]>(
+    REPOSITORY_FILES.attendanceRecords,
+    'presensi-gtk',
+    'Database Repositori Presensi Kehadiran Guru & Tendik SMAN 9 Surabaya',
+    [],
+    (arr) => arr.length
+  );
+  return Array.isArray(env.data) ? env.data : [];
+}
+
+export function writeAttendanceRecordsRepository(
+  records: GtkAttendanceRecord[]
+): RepositoryEnvelope<GtkAttendanceRecord[]> {
+  return writeEnvelope(
+    REPOSITORY_FILES.attendanceRecords,
+    'presensi-gtk',
+    'Database Repositori Presensi Kehadiran Guru & Tendik SMAN 9 Surabaya',
+    records,
+    records.length
+  );
+}
+
+// --- Upload & Download Pelaporan Presensi Guru & Tendik ---
+export function readAttendanceReportsRepository(): GtkAttendanceReportFile[] {
+  ensureRepositoriesInitialized();
+  const env = readEnvelope<GtkAttendanceReportFile[]>(
+    REPOSITORY_FILES.attendanceReports,
+    'presensi-pelaporan',
+    'Database Repositori Upload & Download Pelaporan Presensi Guru & Tendik',
+    [],
+    (arr) => arr.length
+  );
+  return Array.isArray(env.data) ? env.data : [];
+}
+
+export function writeAttendanceReportsRepository(
+  reports: GtkAttendanceReportFile[]
+): RepositoryEnvelope<GtkAttendanceReportFile[]> {
+  return writeEnvelope(
+    REPOSITORY_FILES.attendanceReports,
+    'presensi-pelaporan',
+    'Database Repositori Upload & Download Pelaporan Presensi Guru & Tendik',
+    reports,
+    reports.length
+  );
+}
+
+export function renameStudentDatabaseSlot(
+  slotId: string,
+  nextTahunPelajaran: string,
+  nextDatabaseName: string | undefined,
+  actorName: string
+): {
+  slots: StudentDatabaseSlot[];
+  students: DapodikStudent[];
+  academicYearLock: AcademicYearLockConfig;
+  error?: string;
+} {
+  ensureRepositoriesInitialized();
+  const cleanTp = nextTahunPelajaran.trim().slice(0, 32);
+  if (!cleanTp) {
+    const cur = readSettingsRepository();
+    return {
+      slots: cur.studentDatabaseSlots,
+      students: readStudentsRepository(),
+      academicYearLock: cur.academicYearLock,
+      error: 'Input Tahun Pelajaran wajib diisi.',
+    };
+  }
+  const settings = readSettingsRepository();
+  const targetIdx = settings.studentDatabaseSlots.findIndex((s) => s.id === slotId);
+  if (targetIdx < 0) {
+    return {
+      slots: settings.studentDatabaseSlots,
+      students: readStudentsRepository(),
+      academicYearLock: settings.academicYearLock,
+      error: 'Slot database tahun pelajaran tidak ditemukan.',
+    };
+  }
+  const nowIso = new Date().toISOString();
+  const cleanDbName =
+    typeof nextDatabaseName === 'string' && nextDatabaseName.trim()
+      ? nextDatabaseName.trim().slice(0, 120)
+      : `Database Peserta Didik TP ${cleanTp}`;
+
+  const nextSlots = settings.studentDatabaseSlots.map((slot) =>
+    slot.id === slotId
+      ? {
+          ...slot,
+          tahunPelajaran: cleanTp,
+          databaseName: cleanDbName,
+          updatedAt: nowIso,
+          updatedBy: actorName,
+        }
+      : slot
+  );
+
+  const nextLock =
+    slotId === DEFAULT_STUDENT_DATABASE_SLOT_ID
+      ? {
+          ...settings.academicYearLock,
+          tahunPelajaran: cleanTp,
+          updatedAt: nowIso,
+          updatedBy: actorName,
+        }
+      : settings.academicYearLock;
+
+  writeSettingsRepository({
+    ...settings,
+    academicYearLock: nextLock,
+    studentDatabaseSlots: nextSlots,
+  });
+
+  const allStudents = readStudentsRepository();
+  const nextStudents = allStudents.map((stu) => {
+    const stuSlotId = stu.databaseSlotId?.trim() || DEFAULT_STUDENT_DATABASE_SLOT_ID;
+    if (stuSlotId !== slotId) return stu;
+    return {
+      ...stu,
+      databaseSlotId: slotId,
+      tahunPelajaran: cleanTp,
+    };
+  });
+  writeStudentsRepository(nextStudents);
+
+  return {
+    slots: nextSlots,
+    students: nextStudents,
+    academicYearLock: nextLock,
+  };
+}
+
+export function setStudentDatabaseSlotLock(
+  slotId: string,
+  locked: boolean,
+  actorName: string
+): {
+  slots: StudentDatabaseSlot[];
+  students: DapodikStudent[];
+  academicYearLock: AcademicYearLockConfig;
+  error?: string;
+} {
+  ensureRepositoriesInitialized();
+  const settings = readSettingsRepository();
+  const target = settings.studentDatabaseSlots.find((s) => s.id === slotId);
+  if (!target) {
+    return {
+      slots: settings.studentDatabaseSlots,
+      students: readStudentsRepository(),
+      academicYearLock: settings.academicYearLock,
+      error: 'Slot database tahun pelajaran tidak ditemukan.',
+    };
+  }
+  const nowIso = new Date().toISOString();
+  const nextSlots = settings.studentDatabaseSlots.map((slot) =>
+    slot.id === slotId
+      ? {
+          ...slot,
+          isLocked: locked,
+          lockedAt: locked ? nowIso : slot.lockedAt,
+          lockedBy: locked ? actorName : slot.lockedBy,
+          updatedAt: nowIso,
+          updatedBy: actorName,
+        }
+      : slot
+  );
+
+  const nextLock =
+    slotId === DEFAULT_STUDENT_DATABASE_SLOT_ID
+      ? {
+          ...settings.academicYearLock,
+          studentsLocked: locked,
+          studentsLockedAt: locked ? nowIso : settings.academicYearLock.studentsLockedAt,
+          studentsLockedBy: locked ? actorName : settings.academicYearLock.studentsLockedBy,
+          updatedAt: nowIso,
+          updatedBy: actorName,
+        }
+      : settings.academicYearLock;
+
+  writeSettingsRepository({
+    ...settings,
+    academicYearLock: nextLock,
+    studentDatabaseSlots: nextSlots,
+  });
+
+  const nextStudents = readStudentsRepository().map((stu) => {
+    const stuSlotId = stu.databaseSlotId?.trim() || DEFAULT_STUDENT_DATABASE_SLOT_ID;
+    if (stuSlotId !== slotId) return stu;
+    return stampStudentAcademicYear(
+      stu,
+      target.tahunPelajaran,
+      locked,
+      actorName,
+      nowIso,
+      slotId
+    );
+  });
+  writeStudentsRepository(nextStudents);
+
+  return {
+    slots: nextSlots,
+    students: nextStudents,
+    academicYearLock: nextLock,
+  };
+}
+
 export function getRepositoryStatuses(): RepositoryStatusItem[] {
   ensureRepositoriesInitialized();
   const specs: Array<{ key: keyof typeof REPOSITORY_FILES; label: string }> = [
     { key: 'requests', label: 'Persuratan: Permohonan Layanan' },
     { key: 'agenda', label: 'Persuratan: Buku Agenda Surat' },
     { key: 'settings', label: 'Persuratan: Kop & Portal Layanan' },
-    { key: 'students', label: 'Database Siswa Dapodik (TP 2026/2027)' },
+    { key: 'students', label: 'Database Siswa Dapodik (11 Tahun Pelajaran)' },
     { key: 'gtk', label: 'Database GTK Dapodik (TP 2026/2027)' },
     { key: 'rombels', label: 'Database Rombel & Wali Kelas' },
     { key: 'movementLogs', label: 'Pelacakan Keluar Masuk Data' },
+    { key: 'attendanceRecords', label: 'Presensi Kehadiran Guru & Tendik' },
+    { key: 'attendanceReports', label: 'Arsip Upload/Download Pelaporan Presensi' },
   ];
 
   return specs.map(({ key, label }) => {
@@ -1012,6 +1357,10 @@ export function buildBackupBundle(
   const rombels = includeAll || scope === 'rombels' ? readRombelsRepository() : undefined;
   const movementLogs =
     includeAll || scope === 'movementLogs' ? readMovementLogsRepository() : undefined;
+  const attendanceRecords =
+    includeAll || scope === 'attendanceRecords' ? readAttendanceRecordsRepository() : undefined;
+  const attendanceReports =
+    includeAll || scope === 'attendanceReports' ? readAttendanceReportsRepository() : undefined;
 
   return {
     app: 'SIP-TU-SMAN9-SBY',
@@ -1026,6 +1375,8 @@ export function buildBackupBundle(
       gtk: gtk?.length ?? 0,
       rombels: rombels?.length ?? 0,
       movementLogs: movementLogs?.length ?? 0,
+      attendanceRecords: attendanceRecords?.length ?? 0,
+      attendanceReports: attendanceReports?.length ?? 0,
       settings: settings ? 1 : 0,
     },
     repositories: {
@@ -1036,6 +1387,8 @@ export function buildBackupBundle(
       ...(gtk !== undefined ? { gtk } : {}),
       ...(rombels !== undefined ? { rombels } : {}),
       ...(movementLogs !== undefined ? { movementLogs } : {}),
+      ...(attendanceRecords !== undefined ? { attendanceRecords } : {}),
+      ...(attendanceReports !== undefined ? { attendanceReports } : {}),
     },
   };
 }
@@ -1066,6 +1419,8 @@ function extractRepositoriesFromInput(
       'dapodik-gtk': 'gtk',
       'dapodik-rombel': 'rombels',
       'dapodik-mutasi-log': 'movementLogs',
+      'presensi-gtk': 'attendanceRecords',
+      'presensi-pelaporan': 'attendanceReports',
     };
     const matchedKey = repoMap[obj.repository];
     if (matchedKey) {
@@ -1095,6 +1450,8 @@ export function restoreBackupBundle(
           gtk: 0,
           rombels: 0,
           movementLogs: 0,
+          attendanceRecords: 0,
+          attendanceReports: 0,
         },
         restoredAt: new Date().toISOString(),
       },
@@ -1112,6 +1469,8 @@ export function restoreBackupBundle(
     gtk: 0,
     rombels: 0,
     movementLogs: 0,
+    attendanceRecords: 0,
+    attendanceReports: 0,
   };
   const nowIso = new Date().toISOString();
   const initialLock = readSettingsRepository().academicYearLock;
@@ -1412,10 +1771,117 @@ export function restoreBackupBundle(
       academicYearLock: rawSet.academicYearLock
         ? sanitizeAcademicYearLock(rawSet.academicYearLock, currentSettings.academicYearLock)
         : currentSettings.academicYearLock,
+      studentDatabaseSlots: rawSet.studentDatabaseSlots
+        ? sanitizeStudentDatabaseSlots(
+            rawSet.studentDatabaseSlots,
+            currentSettings.studentDatabaseSlots
+          )
+        : currentSettings.studentDatabaseSlots,
     };
     writeSettingsRepository(nextSettings);
     counts.settings = 1;
     restoredKeys.push('settings');
+  }
+
+  // 8. Attendance Records (Presensi Guru & Tendik)
+  if (allowedSet.has('attendanceRecords') && Array.isArray(repos.attendanceRecords)) {
+    const validStatuses = new Set<GtkAttendanceStatus>([
+      'Hadir',
+      'Sakit',
+      'Izin',
+      'Cuti',
+      'Dinas Luar',
+      'Alpa',
+    ]);
+    const sanitizedIncoming: GtkAttendanceRecord[] = repos.attendanceRecords
+      .filter(
+        (rec): rec is GtkAttendanceRecord =>
+          Boolean(
+            rec &&
+              typeof rec === 'object' &&
+              typeof rec.date === 'string' &&
+              /^\d{4}-\d{2}-\d{2}$/.test(rec.date) &&
+              typeof rec.gtkId === 'string' &&
+              rec.gtkId.trim()
+          )
+      )
+      .map((rec, idx) => ({
+        ...rec,
+        id: typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : `att-${rec.date}-${rec.gtkId}-${idx}`,
+        status: validStatuses.has(rec.status) ? rec.status : 'Hadir',
+        kategori: rec.kategori === 'Tendik' ? 'Tendik' : 'Guru',
+        jamDatang: typeof rec.jamDatang === 'string' ? rec.jamDatang.slice(0, 10) : '',
+        jamPulang: typeof rec.jamPulang === 'string' ? rec.jamPulang.slice(0, 10) : '',
+        keterangan: typeof rec.keterangan === 'string' ? rec.keterangan.slice(0, 240) : '',
+        updatedAt: rec.updatedAt || nowIso,
+        updatedBy: rec.updatedBy || actorName,
+      }));
+
+    if (mode === 'replace') {
+      writeAttendanceRecordsRepository(sanitizedIncoming);
+    } else {
+      const existing = readAttendanceRecordsRepository();
+      for (const inc of sanitizedIncoming) {
+        const idx = existing.findIndex(
+          (cur) => cur.id === inc.id || (cur.date === inc.date && cur.gtkId === inc.gtkId)
+        );
+        if (idx >= 0) {
+          existing[idx] = inc;
+        } else {
+          existing.unshift(inc);
+        }
+      }
+      writeAttendanceRecordsRepository(existing);
+    }
+    counts.attendanceRecords = sanitizedIncoming.length;
+    restoredKeys.push('attendanceRecords');
+  }
+
+  // 9. Attendance Reports (Arsip Upload/Download Pelaporan Presensi)
+  if (allowedSet.has('attendanceReports') && Array.isArray(repos.attendanceReports)) {
+    const validCategories = new Set<AttendanceReportCategory>([
+      'Rekap Bulanan',
+      'Berita Acara',
+      'Surat Keterangan',
+      'Lainnya',
+    ]);
+    const sanitizedIncoming: GtkAttendanceReportFile[] = repos.attendanceReports
+      .filter(
+        (rep): rep is GtkAttendanceReportFile =>
+          Boolean(
+            rep &&
+              typeof rep === 'object' &&
+              typeof rep.title === 'string' &&
+              rep.title.trim() &&
+              typeof rep.fileName === 'string' &&
+              typeof rep.fileDataBase64 === 'string' &&
+              rep.fileDataBase64.length > 0
+          )
+      )
+      .map((rep, idx) => ({
+        ...rep,
+        id: typeof rep.id === 'string' && rep.id.trim() ? rep.id.trim() : `atrep-rst-${Date.now()}-${idx}`,
+        category: validCategories.has(rep.category) ? rep.category : 'Rekap Bulanan',
+        uploadedAt: rep.uploadedAt || nowIso,
+        uploadedBy: rep.uploadedBy || actorName,
+      }));
+
+    if (mode === 'replace') {
+      writeAttendanceReportsRepository(sanitizedIncoming);
+    } else {
+      const existing = readAttendanceReportsRepository();
+      for (const inc of sanitizedIncoming) {
+        const idx = existing.findIndex((cur) => cur.id === inc.id);
+        if (idx >= 0) {
+          existing[idx] = inc;
+        } else {
+          existing.unshift(inc);
+        }
+      }
+      writeAttendanceReportsRepository(existing);
+    }
+    counts.attendanceReports = sanitizedIncoming.length;
+    restoredKeys.push('attendanceReports');
   }
 
   if (restoreLogs.length > 0) {

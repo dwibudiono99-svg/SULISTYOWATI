@@ -2,6 +2,7 @@ import {
   ArchiveRestore,
   ArrowRightLeft,
   BookOpenCheck,
+  CalendarCheck,
   Database,
   FilePlus2,
   KeyRound,
@@ -49,6 +50,7 @@ const PEMOHON_NAV: { id: WorkspaceTab; label: string; icon: typeof LayoutDashboa
 const PROTECTED_SHORTCUTS: { id: WorkspaceTab; label: string; icon: typeof Database }[] = [
   { id: 'dapodik', label: 'Database Siswa Dapodik', icon: Database },
   { id: 'gtk', label: 'Database GTK Dapodik', icon: Users },
+  { id: 'presensi', label: 'Presensi Guru & Tendik', icon: CalendarCheck },
   { id: 'rombel', label: 'Setting Rombel & Wali', icon: School },
   { id: 'agenda', label: 'Agenda Surat TU', icon: BookOpenCheck },
   { id: 'backup', label: 'Backup, Restore & Email', icon: ArchiveRestore },
@@ -59,6 +61,7 @@ const PETUGAS_NAV: { id: WorkspaceTab; label: string; icon: typeof LayoutDashboa
   { id: 'antrean', label: 'Kelola Antrean', icon: ListChecks },
   { id: 'dapodik', label: 'Database Siswa Dapodik', icon: Database },
   { id: 'gtk', label: 'Database GTK Dapodik', icon: Users },
+  { id: 'presensi', label: 'Presensi Guru & Tendik', icon: CalendarCheck },
   { id: 'rombel', label: 'Setting Rombel & Wali', icon: School },
   { id: 'agenda', label: 'Agenda Surat TU', icon: BookOpenCheck },
   { id: 'ajukan', label: 'Buat Permohonan', icon: FilePlus2 },

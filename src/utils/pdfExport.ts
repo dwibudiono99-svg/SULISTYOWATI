@@ -562,3 +562,155 @@ export async function downloadRekapLaporanPdf(params: {
   const safePeriod = periodLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
   doc.save(`Laporan_Pelayanan_TU_SMAN9_${safePeriod}.pdf`);
 }
+
+export interface GtkAttendanceSummaryRow {
+  nama: string;
+  nip: string;
+  kategori: 'Guru' | 'Tendik';
+  jabatan: string;
+  hadir: number;
+  sakit: number;
+  izin: number;
+  cuti: number;
+  dinasLuar: number;
+  alpa: number;
+  totalHari: number;
+  persentaseHadir: number;
+}
+
+export async function downloadAttendanceReportPdf(params: {
+  rows: GtkAttendanceSummaryRow[];
+  kopSurat: KopSuratConfig;
+  periodLabel: string;
+  categoryLabel: string;
+  principalName: string;
+  principalNip: string;
+  staffName?: string;
+}): Promise<void> {
+  const { rows, kopSurat, periodLabel, categoryLabel, principalName, principalNip, staffName } =
+    params;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const marginX = 14;
+
+  let y = await drawKopSurat(doc, kopSurat);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11.5);
+  doc.text('LAPORAN REKAPITULASI PRESENSI GURU DAN TENAGA KEPENDIDIKAN', pageWidth / 2, y, {
+    align: 'center',
+  });
+  y += 5;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.2);
+  doc.text(
+    `Periode: ${periodLabel} · Kategori: ${categoryLabel} · Dicetak: ${formatTanggalSuratResmi(new Date().toISOString())}`,
+    pageWidth / 2,
+    y,
+    { align: 'center' }
+  );
+  y += 7;
+
+  const sumHadir = rows.reduce((acc, r) => acc + r.hadir, 0);
+  const sumIzinSakitCuti = rows.reduce((acc, r) => acc + r.sakit + r.izin + r.cuti, 0);
+  const sumDl = rows.reduce((acc, r) => acc + r.dinasLuar, 0);
+  const sumAlpa = rows.reduce((acc, r) => acc + r.alpa, 0);
+  const avgPct =
+    rows.length > 0
+      ? Math.round(rows.reduce((acc, r) => acc + r.persentaseHadir, 0) / rows.length)
+      : 0;
+
+  autoTable(doc, {
+    startY: y,
+    margin: { left: marginX, right: marginX },
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 2.3, halign: 'center', textColor: [15, 23, 42] },
+    headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' },
+    head: [
+      ['Jumlah GTK', 'Total Hadir', 'Sakit / Izin / Cuti', 'Dinas Luar', 'Alpa', 'Rata-rata Hadir'],
+    ],
+    body: [
+      [
+        String(rows.length),
+        String(sumHadir),
+        String(sumIzinSakitCuti),
+        String(sumDl),
+        String(sumAlpa),
+        `${avgPct}%`,
+      ],
+    ],
+  });
+
+  y = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y + 18) + 6;
+
+  autoTable(doc, {
+    startY: y,
+    margin: { left: marginX, right: marginX },
+    theme: 'grid',
+    styles: { fontSize: 7.8, cellPadding: 2, textColor: [15, 23, 42] },
+    headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontStyle: 'bold' },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 9 },
+      1: { cellWidth: 44 },
+      2: { cellWidth: 28 },
+      3: { halign: 'center', cellWidth: 16 },
+      4: { halign: 'center', cellWidth: 11 },
+      5: { halign: 'center', cellWidth: 10 },
+      6: { halign: 'center', cellWidth: 10 },
+      7: { halign: 'center', cellWidth: 10 },
+      8: { halign: 'center', cellWidth: 10 },
+      9: { halign: 'center', cellWidth: 10 },
+      10: { halign: 'center', cellWidth: 11 },
+      11: { halign: 'center', cellWidth: 13 },
+    },
+    head: [['No', 'Nama Lengkap', 'NIP / NUPTK', 'Kategori', 'H', 'S', 'I', 'C', 'DL', 'A', 'Total', '%']],
+    body:
+      rows.length > 0
+        ? rows.map((r, idx) => [
+            String(idx + 1),
+            r.nama,
+            r.nip || '-',
+            r.kategori,
+            String(r.hadir),
+            String(r.sakit),
+            String(r.izin),
+            String(r.cuti),
+            String(r.dinasLuar),
+            String(r.alpa),
+            String(r.totalHari),
+            `${r.persentaseHadir}%`,
+          ])
+        : [['-', 'Belum ada data presensi pada periode ini.', '-', '-', '0', '0', '0', '0', '0', '0', '0', '0%']],
+  });
+
+  let signY = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y + 32) + 12;
+  if (signY > 248) {
+    doc.addPage();
+    signY = 24;
+  }
+
+  const signX = pageWidth - marginX - 64;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.2);
+  doc.text(
+    `${kopSurat.cityName || 'Surabaya'}, ${formatTanggalSuratResmi(new Date().toISOString())}`,
+    signX,
+    signY
+  );
+  doc.text(kopSurat.principalTitle || 'Kepala Sekolah,', signX, signY + 5);
+  doc.setFont('helvetica', 'bold');
+  doc.text(principalName || kopSurat.principalName, signX, signY + 23);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.8);
+  doc.text(`NIP. ${principalNip || kopSurat.principalNip}`, signX, signY + 27.5);
+
+  doc.setFontSize(9.2);
+  doc.text('Mengetahui,', marginX, signY);
+  doc.text('Koordinator Tata Usaha,', marginX, signY + 5);
+  doc.setFont('helvetica', 'bold');
+  doc.text(staffName || SCHOOL_INFO.staffName, marginX, signY + 23);
+
+  const safePeriod = periodLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
+  doc.save(`Laporan_Presensi_GTK_SMAN9_${safePeriod}.pdf`);
+}
+

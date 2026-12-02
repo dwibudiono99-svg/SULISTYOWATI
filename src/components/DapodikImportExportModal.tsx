@@ -27,6 +27,7 @@ interface DapodikImportExportModalProps {
   students: DapodikStudent[];
   isDatabaseLocked?: boolean;
   tahunPelajaran?: string;
+  databaseName?: string;
   onClose: () => void;
   onConfirmImport: (imported: DapodikStudent[], mode: ImportMergeMode) => Promise<boolean | void> | void;
 }
@@ -37,6 +38,7 @@ export function DapodikImportExportModal({
   students,
   isDatabaseLocked = true,
   tahunPelajaran = '2026/2027',
+  databaseName,
   onClose,
   onConfirmImport,
 }: DapodikImportExportModalProps) {
@@ -122,12 +124,15 @@ export function DapodikImportExportModal({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `dapodik-peserta-didik-sman9sby-${new Date().toISOString().slice(0, 10)}.csv`;
+    const safeTp = tahunPelajaran.replace(/[^a-zA-Z0-9_-]/g, '-');
+    link.download = `dapodik-peserta-didik-tp-${safeTp}-${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
   };
+
+  const resolvedDbLabel = databaseName?.trim() || `Database Peserta Didik TP ${tahunPelajaran}`;
 
   return (
     <div className="no-print fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -147,10 +152,10 @@ export function DapodikImportExportModal({
         <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-4">
           <div className="min-w-0">
             <h2 className="text-lg font-semibold text-slate-900">
-              Form Upload, Ekspor & Impor Database Siswa (Format Dapodik 66 Kolom)
+              Form Upload, Ekspor & Impor — {resolvedDbLabel}
             </h2>
             <p className="mt-0.5 text-xs text-slate-600">
-              Mendukung file Excel (.xlsx / .xls) dan CSV hasil unduhan langsung dari aplikasi Dapodik.
+              Mendukung file Excel (.xlsx / .xls) dan CSV standar Dapodik 66 kolom untuk Tahun Pelajaran {tahunPelajaran}.
             </p>
           </div>
           <button
@@ -293,7 +298,7 @@ export function DapodikImportExportModal({
                   <div className="rounded-xl border border-slate-200 bg-white p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="text-xs font-semibold text-slate-800">
-                        Metode Penggabungan ke Database Peserta Didik (TP {tahunPelajaran}):
+                        Metode Penggabungan ke {resolvedDbLabel}:
                       </p>
                       <span className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-800">
                         <Lock className="h-3 w-3" aria-hidden="true" />
@@ -301,7 +306,7 @@ export function DapodikImportExportModal({
                       </span>
                     </div>
                     <p className="mt-1 text-[11px] text-slate-600">
-                      Data hasil impor dikunci dalam Database Peserta Didik Tahun Pelajaran {tahunPelajaran}. Penambahan maupun pengurangan tetap terekam di Pelacakan Keluar Masuk Data.
+                      Data hasil impor dikunci dalam {resolvedDbLabel} (TP {tahunPelajaran}). Penambahan maupun pengurangan tetap terekam di Pelacakan Keluar Masuk Data.
                     </p>
                     <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
                       {(
